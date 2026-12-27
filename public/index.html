@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>破镜</title><link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/study.css">
+<link rel="stylesheet" href="/conversation.css"></head>
+<body><svg class="brand-symbols" width="0" height="0" aria-hidden="true"><defs><path id="pojing-logo-background" fill="var(--accent, #A9CCEF)" d="M94.5 0 C105.7 0 114.8 0 121.4 6.6 C128 13.2 128 22.3 128 33.5 V94.5 C128 105.7 128 114.8 121.4 121.4 C114.8 128 105.7 128 94.5 128 H33.5 C22.3 128 13.2 128 6.6 121.4 C0 114.8 0 105.7 0 94.5 V33.5 C0 22.3 0 13.2 6.6 6.6 C13.2 0 22.3 0 33.5 0 Z"/><path id="pojing-logo-left" fill="var(--logo-pages, #203853)" d="M25 42 C37 38 50 40 60 49 C61 50 61 51 61 52 V92 C61 94 60 94.6 58.5 93.6 C49 86 37 83 26 86 C24 86.6 23 85.6 23 84 V45 C23 43.5 23.6 42.5 25 42 Z"/><path id="pojing-logo-right" fill="var(--logo-pages, #203853)" d="M69.5 93.6 C68 94.6 67 94 67 92 V52 C67 51 67 50 68 49 C74.6 43 82.4 40 88.4 40.2 C93.4 40.4 96.7 43.2 98.1 47.4 C99.1 50.4 100.6 51.5 102.7 52.6 C104.3 53.4 105 54.8 105 56.6 V84 C105 85.6 104 86.6 102 86 C91 83 79 86 69.5 93.6 Z"/><path id="pojing-logo-spark" fill="var(--rail-spark-color, var(--logo-spark, #315EAE))" d="M100.8 30 C101 29.3 102 29.3 102.2 30 C103.5 35.1 105.5 37.2 110.5 38.5 C111.2 38.7 111.2 39.7 110.5 39.9 C105.5 41.2 103.5 43.3 102.2 48.4 C102 49.1 101 49.1 100.8 48.4 C99.5 43.3 97.5 41.2 92.5 39.9 C91.8 39.7 91.8 38.7 92.5 38.5 C97.5 37.2 99.5 35.1 100.8 30 Z"/>
+</defs><symbol id="pojing-logo" viewBox="0 0 128 128"><use href="#pojing-logo-background"/><use href="#pojing-logo-left"/><use href="#pojing-logo-right"/><use href="#pojing-logo-spark"/></symbol><symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.343-5.657L20 8.686m0-4v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
+<div id="app-backdrop" aria-hidden="true"></div>
+<div id="app-shell">
+<div class="titlebar"><span class="window-brand"><svg class="window-logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg>破镜</span>
+<div class="window-actions"><button data-window="minimize" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h8"/></svg></button><button data-window="maximize" aria-label="最大化"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx=".5"/></svg></button><button data-window="close" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 8 8m0-8-8 8"/></svg></button></div></div>
+<aside class="sidebar">
+<button id="sidebar-toggle" type="button" aria-controls="primary-navigation" aria-expanded="true" aria-label="折叠侧栏" title="折叠侧栏"><svg class="rail-logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo-background"/><use class="pojing-logo-left" href="#pojing-logo-left"/><use class="pojing-logo-right" href="#pojing-logo-right"/><use class="pojing-logo-spark" href="#pojing-logo-spark"/></svg><span id="sidebar-greeting" class="nav-label"></span></button>
+<nav id="primary-navigation" aria-label="页面导航"><span id="sidebar-indicator" aria-hidden="true"></span><button class="nav active" aria-current="page" data-tab="classroom" title="我的课堂" aria-label="我的课堂"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5C9 3 5 3 2 4v15c3-1 7-1 10 1 3-2 7-2 10-1V4c-3-1-7-1-10 1Z"/><path d="M12 5v15"/></svg><span class="nav-label">我的课堂</span></button><button class="nav" data-tab="homework-page" title="作业" aria-label="作业"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><span class="nav-label">作业</span><span id="homework-nav-dot" class="unread-dot hidden"></span></button><button class="nav" data-tab="ai-chat-page" title="AI 问答" aria-label="AI 问答"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path transform="translate(0.6 0)" stroke-width="1.65" d="m7.1 15 2.3-6 2.3 6m-3.8-2h3m3.9-4v6"/></svg><span class="nav-label">AI 问答</span></button><button class="nav" id="advanced" data-tab="settings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M11.69 2.61Q12.00 2.55 12.31 2.61Q12.61 2.67 12.90 2.84Q13.18 3.00 13.44 3.23Q13.70 3.47 13.93 3.71Q14.15 3.96 14.37 4.17Q14.59 4.38 14.82 4.52Q15.04 4.66 15.30 4.72Q15.56 4.78 15.86 4.79Q16.16 4.79 16.50 4.78Q16.83 4.77 17.18 4.78Q17.52 4.80 17.84 4.89Q18.16 4.97 18.42 5.14Q18.68 5.32 18.86 5.58Q19.03 5.84 19.11 6.16Q19.20 6.48 19.22 6.82Q19.23 7.17 19.22 7.50Q19.21 7.84 19.21 8.14Q19.22 8.44 19.28 8.70Q19.34 8.96 19.48 9.18Q19.62 9.41 19.83 9.63Q20.04 9.85 20.29 10.07Q20.53 10.30 20.77 10.56Q21.00 10.82 21.16 11.10Q21.33 11.39 21.39 11.69Q21.45 12.00 21.39 12.31Q21.33 12.61 21.16 12.90Q21.00 13.18 20.77 13.44Q20.53 13.70 20.29 13.93Q20.04 14.15 19.83 14.37Q19.62 14.59 19.48 14.82Q19.34 15.04 19.28 15.30Q19.22 15.56 19.21 15.86Q19.21 16.16 19.22 16.50Q19.23 16.83 19.22 17.18Q19.20 17.52 19.11 17.84Q19.03 18.16 18.86 18.42Q18.68 18.68 18.42 18.86Q18.16 19.03 17.84 19.11Q17.52 19.20 17.18 19.22Q16.83 19.23 16.50 19.22Q16.16 19.21 15.86 19.21Q15.56 19.22 15.30 19.28Q15.04 19.34 14.82 19.48Q14.59 19.62 14.37 19.83Q14.15 20.04 13.93 20.29Q13.70 20.53 13.44 20.77Q13.18 21.00 12.90 21.16Q12.61 21.33 12.31 21.39Q12.00 21.45 11.69 21.39Q11.39 21.33 11.10 21.16Q10.82 21.00 10.56 20.77Q10.30 20.53 10.07 20.29Q9.85 20.04 9.63 19.83Q9.41 19.62 9.18 19.48Q8.96 19.34 8.70 19.28Q8.44 19.22 8.14 19.21Q7.84 19.21 7.50 19.22Q7.17 19.23 6.82 19.22Q6.48 19.20 6.16 19.11Q5.84 19.03 5.58 18.86Q5.32 18.68 5.14 18.42Q4.97 18.16 4.89 17.84Q4.80 17.52 4.78 17.18Q4.77 16.83 4.78 16.50Q4.79 16.16 4.79 15.86Q4.78 15.56 4.72 15.30Q4.66 15.04 4.52 14.82Q4.38 14.59 4.17 14.37Q3.96 14.15 3.71 13.93Q3.47 13.70 3.23 13.44Q3.00 13.18 2.84 12.90Q2.67 12.61 2.61 12.31Q2.55 12.00 2.61 11.69Q2.67 11.39 2.84 11.10Q3.00 10.82 3.23 10.56Q3.47 10.30 3.71 10.07Q3.96 9.85 4.17 9.63Q4.38 9.41 4.52 9.18Q4.66 8.96 4.72 8.70Q4.78 8.44 4.79 8.14Q4.79 7.84 4.78 7.50Q4.77 7.17 4.78 6.82Q4.80 6.48 4.89 6.16Q4.97 5.84 5.14 5.58Q5.32 5.32 5.58 5.14Q5.84 4.97 6.16 4.89Q6.48 4.80 6.82 4.78Q7.17 4.77 7.50 4.78Q7.84 4.79 8.14 4.79Q8.44 4.78 8.70 4.72Q8.96 4.66 9.18 4.52Q9.41 4.38 9.63 4.17Q9.85 3.96 10.07 3.71Q10.30 3.47 10.56 3.23Q10.82 3.00 11.10 2.84Q11.39 2.67 11.69 2.61Z"/><circle cx="12" cy="12" r="3.1"/></svg><span class="nav-label">设置</span></button>
+</nav>
+<div class="sidebar-tools">
+<button id="notifications-toggle" class="sidebar-tool" popovertarget="notifications-panel" type="button" aria-label="通知" title="通知" aria-haspopup="dialog" aria-controls="notifications-panel" aria-expanded="false">
+<span class="sidebar-tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="notification-dot" class="unread-dot hidden"></span></span>
+<span class="sidebar-tool-label">通知</span>
+</button>
+<button id="account" class="sidebar-tool" type="button" draggable="false" aria-label="登录" title="登录">
+<span class="sidebar-tool-icon" aria-hidden="true">
+<img id="account-avatar" draggable="false" class="hidden" alt=""><span id="account-avatar-fallback" class="hidden">账号</span>
+<span id="account-login"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="3"/><path d="M5.5 19v-1.4a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4V19"/></svg><span>登录</span></span>
+</span>
+<span id="sidebar-account-name" class="sidebar-tool-label">登录</span>
+</button>
+</div>
+</aside>
+<main>
+<section id="classroom" class="page">
+<div id="landing">
+<section class="live-section card">
+<div class="section-heading">
+<h2>正在上课 <span id="lesson-count">0</span></h2>
+<div class="live-actions"><label class="live-auto-checkin"><span id="auto-checkin-label">自动签到</span><input id="auto-checkin" type="checkbox" role="switch" aria-labelledby="auto-checkin-label"></label><button id="refresh" type="button" class="secondary refresh-button" aria-label="刷新课堂" title="刷新课堂"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#refresh-icon"/></svg></button></div></div>
+<div id="lessons" class="lesson-grid">
+<div class="empty">暂无上课中的课堂</div></div>
+</section>
+<div class="dashboard-columns">
+<section class="course-centre card">
+<div class="section-heading">
+<h2>全部课程 <span id="course-count"></span></h2>
+<div><input id="course-search" type="search" aria-label="搜索课程" placeholder="搜索课程"><button id="courses-refresh" type="button" class="secondary refresh-button" aria-label="刷新课程" title="刷新课程"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#refresh-icon"/></svg></button></div></div>
+<div id="all-courses" class="all-courses">
+<div class="empty"><p>未登录</p><button id="courses-login" class="primary">登录雨课堂</button></div></div>
+</section></div></div>
+<div id="room" class="hidden">
+<div class="room-top">
+<button id="leave" class="back-button" type="button" aria-label="退出课堂" title="退出课堂"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 4-4 4 4 4"/></svg></button>
+<span id="room-status" role="status" aria-label="课堂未连接" title="课堂未连接"></span><h2 id="room-name">课堂</h2>
+</div>
+<div class="workspace">
+<div class="slides-panel">
+<div id="slide-stage" class="slide-stage">
+<div class="empty">等待课件</div></div>
+<div class="slide-controls">
+<div id="thumbnails" class="thumbnails"></div>
+<div class="slide-end-controls"><div class="slide-follow"><input id="follow" type="checkbox" role="switch" aria-labelledby="follow-label" checked><span id="follow-label">跟随老师</span></div>
+<div class="slide-paging"><button id="prev-slide" class="secondary" aria-label="上一页" title="上一页"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5-7 7 7 7"/></svg></button><button id="next-slide" class="secondary" aria-label="下一页" title="下一页"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10 5 7 7-7 7"/></svg></button><span id="page-count">0 / 0</span><button id="fullscreen-toggle" class="secondary" type="button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="fullscreen-enter" d="M20 10V6a2 2 0 0 0-2-2h-4M4 14v4a2 2 0 0 0 2 2h4"/><path class="fullscreen-exit" d="M20 10h-4a2 2 0 0 1-2-2V4M4 14h4a2 2 0 0 1 2 2v4"/></svg></button></div><button id="room-tools" class="secondary" type="button" aria-label="课堂工具" aria-haspopup="dialog" title="课堂工具"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
+</div></div></div>
+</div></div>
+</section>
+<section id="homework-page" class="page hidden">
+<section id="homework-live" class="card homework-centre">
+<div class="section-heading">
+<h2><span id="homework-view-title">未完成作业</span> <span id="homework-count"></span></h2>
+<div class="homework-toolbar"><select id="homework-sort" aria-label="作业时间排序"><option value="latest">最新发布</option><option value="deadline">最早截止</option></select><button id="homework-refresh" type="button" class="secondary refresh-button" aria-label="刷新作业" title="刷新作业"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#refresh-icon"/></svg></button></div></div>
+<div class="homework-views" role="tablist" aria-label="作业记录"><button type="button" data-homework-view="pending" role="tab" aria-selected="true">未完成<span id="homework-pending-dot" class="unread-dot hidden"></span></button><button type="button" data-homework-view="history" role="tab" aria-selected="false">历史作业</button></div>
+<div id="homework-list" class="homework-list">
+<div class="empty">未登录</div></div>
+<nav id="homework-history-pages" class="history-pagination" aria-label="历史作业分页" hidden>
+<button type="button" class="secondary" data-history-step="-1">上一页</button>
+<span id="homework-history-page-number" aria-live="polite" tabindex="-1"></span>
+<button type="button" class="secondary" data-history-step="1">下一页</button>
+</nav>
+</section>
+<div id="homework-ai-slot"><div class="homework-ai-clip">
+<details class="card homework-ai">
+<summary>AI 答题设置</summary>
+<div class="policy-content">
+<div class="home-course-policies">
+<div class="course-policy-head hidden" id="home-policy-head"><span>课程</span><span>自动开始</span><span>自动生成</span><span>交卷方式</span><span>预计正确率</span></div>
+<div id="course-ai-rows"></div></div>
+<div class="policy-actions"><button id="home-ai-config" class="secondary" type="button">管理连接</button><button id="course-ai-settings" class="secondary course-policy-entry" type="button">课程管理</button></div></div>
+</details>
+</div></div>
+</section>
+<section id="official-page" class="page hidden">
+<div class="official-toolbar"><button id="official-back" class="back-button" type="button" aria-label="返回全部课程" title="返回全部课程"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 4-4 4 4 4"/></svg></button>
+<h2 id="official-course-title">课程</h2><button id="official-homework-explanation" class="secondary" type="button" hidden>作业详情</button></div>
+<div id="official-content">
+<div id="official-surface"><p>正在打开官方页面…</p></div></div>
+</section>
+<section id="ai-chat-page" class="page hidden">
+<div id="chat-workspace">
+<aside class="chat-rail"><button id="chat-new" class="secondary">＋ 新对话</button>
+<div id="chat-threads" aria-label="对话记录"></div>
+</aside>
+<div class="chat-main">
+<div class="chat-stage">
+<div id="chat-welcome">
+<h2 aria-label="遇到什么问题了？"><span class="welcome-typed" aria-hidden="true"></span></h2></div>
+<div id="chat-messages" aria-live="polite"></div></div>
+<button id="chat-latest" class="secondary" type="button" inert aria-controls="chat-messages" aria-label="跳到最新消息" title="跳到最新消息">
+<svg class="chat-latest-arrow" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v15m-7-7 7 7 7-7"/></svg>
+<span class="chat-latest-dots" aria-hidden="true"><i></i><i></i><i></i></span></button>
+<form id="chat-form" class="chat-composer">
+<div id="chat-attachments"></div><textarea id="chat-input" placeholder="输入问题" rows="2" aria-label="输入问题"></textarea>
+<div class="chat-composer-footer"><button type="button" id="chat-attach" aria-label="添加附件" title="添加附件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" id="chat-capture-slide" aria-label="添加当前课件" title="添加当前课件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="13" rx="2"/><path d="M8 21h8m-4-3v3M8 11h8m-4-4v8"/></svg></button><button type="button" id="chat-search" aria-label="联网搜索" title="联网搜索" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6h14M5 18h14"/></svg></button><input type="file" id="chat-file-input" multiple hidden><select id="chat-model" data-menu-placement="above" aria-label="选择模型"></select><button id="chat-send" type="submit" aria-label="发送问题"></button></div>
+</form></div></div>
+</section>
+<section id="settings" class="page hidden">
+<div class="settings-grid">
+<div class="settings-column">
+<div class="card automation-card">
+<h2>程序设置</h2><div class="setting-row"><span id="startup-setting-label">开机自启动</span><input id="startup-setting" type="checkbox" role="switch" aria-labelledby="startup-setting-label" checked></div>
+<div class="setting-row"><span id="autologin-setting-label">自动登录</span><input id="autologin-setting" type="checkbox" role="switch" aria-labelledby="autologin-setting-label" checked></div>
+<label class="setting-row"><span id="delayed-checkin-label">延时签到（1 分钟）</span><input id="delayed-checkin" type="checkbox" role="switch" aria-labelledby="delayed-checkin-label"></label>
+<label class="setting-row">关闭窗口时<select id="close-action"><option value="minimize">最小化到托盘</option><option value="quit">退出程序</option></select></label>
+<div id="slide-folder-setting" class="setting-row hidden"><span>课件保存路径</span>
+<div class="slide-folder-controls"><span id="slide-folder-path"></span><button id="slide-folder-choose" class="secondary" type="button">更改</button></div></div>
+<div id="speech-setting" class="setting-row" hidden>
+<div class="speech-setting-copy"><span>听力模型<span id="speech-setting-suffix">（未部署）</span></span>
+<div id="speech-setting-progress" class="speech-progress" hidden>
+<div><span id="speech-setting-message"></span><span id="speech-setting-percent"></span></div>
+<progress aria-label="听力模型部署进度" max="100"></progress></div></div>
+<button id="speech-setting-deploy" class="secondary" type="button">部署</button>
+</div>
+</div>
+<div class="card api-card">
+<div class="api-heading"><h2>API 设置</h2><button id="api-help" type="button" aria-label="配置 API 连接" title="配置 API 连接" aria-haspopup="dialog" aria-controls="api-help-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.25"/><path d="M9.65 9a2.4 2.4 0 0 1 4.7.65c0 1.5-2.35 1.9-2.35 3.65m0 3.15h.01"/></svg></button></div><p id="api-account-hint" class="muted">登录后可添加连接</p>
+<fieldset id="api-account-controls" disabled>
+<div class="connection-picker"><select id="ai-connections" aria-label="已保存连接"></select><button id="ai-new" class="secondary" aria-label="新增连接">＋</button><div id="ai-delete-slot" inert><div><button id="ai-delete" class="secondary" type="button" aria-label="删除连接" title="删除连接">删除</button></div></div></div>
+<form id="ai-form" novalidate>
+<input name="id" type="hidden">
+<label class="api-field"><span>连接名称</span><input name="name" placeholder="例如：常用连接"></label>
+<label class="api-field"><span>接口地址</span><input name="url" type="url" placeholder="https://example.com/v1" required aria-describedby="api-url-error"><small id="api-url-error" class="field-error" data-error-for="url" role="alert"></small></label>
+<div class="api-field api-model-field"><label for="api-model-input">模型名称</label><div id="api-model-editor"><div id="api-model-tags"></div><input id="api-model-input" name="model" placeholder="输入模型 ID，按回车添加" spellcheck="false" aria-describedby="api-model-error"></div><small id="api-model-error" class="field-error" data-error-for="model" role="alert"></small></div>
+<label class="api-field"><span>API Key</span><input name="key" type="password" placeholder="留空保留原密钥" autocomplete="off" aria-describedby="api-key-error"><small id="api-key-error" class="field-error" data-error-for="key" role="alert"></small></label>
+</form>
+<div class="api-actions"><button class="secondary" form="ai-form" type="submit">保存配置</button><button id="ai-test" class="secondary" type="button">测试连接</button></div>
+</fieldset>
+</div></div>
+<div class="settings-column">
+<div class="card appearance-card">
+<h2>个性化</h2><label class="setting-row">外观模式<select id="appearance-mode" aria-label="外观模式"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+<div class="setting-row"><span>主题色</span>
+<div class="theme-swatches" role="group" aria-label="主题色"><button type="button" data-theme-color="pink" title="浅粉" aria-label="浅粉"></button><button type="button" data-theme-color="lavender" title="浅紫" aria-label="浅紫"></button><button type="button" data-theme-color="blue" title="浅蓝" aria-label="浅蓝"></button><button type="button" data-theme-color="peach" title="浅杏" aria-label="浅杏"></button></div></div>
+<div class="setting-row"><span id="glass-setting-label">亚克力效果（实验室功能）</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
+<div class="card connection-card">
+<h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
+<div class="card about-card">
+<div class="section-heading">
+<h2>关于破镜</h2><span id="about-version">0.2.228</span></div>
+<div id="updates" hidden>
+<div class="setting-row">
+<div class="update-copy"><span id="automatic-updates-label">自动检查更新</span><p class="muted small" id="updates-schedule"></p></div>
+<input type="checkbox" role="switch" id="automatic-updates" aria-labelledby="automatic-updates-label" aria-describedby="updates-schedule">
+</div>
+<div class="update-info">
+<div class="update-copy" role="status"><p id="update-status"></p><p class="muted small" id="update-time"></p></div>
+<div class="update-actions">
+<button type="button" id="update-access" aria-haspopup="dialog" aria-controls="update-dialog" hidden>私库授权</button>
+<button type="button" id="check-updates" class="secondary">检查更新</button>
+<button type="button" id="view-release" class="primary" hidden>查看新版</button>
+</div>
+</div>
+</div>
+<details>
+<summary>使用须知与隐私</summary>
+<div class="notice-copy"></div>
+</details>
+<details>
+<summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.228</h3></div>
+<p>在「关于破镜」中检查更新，并管理自动提醒和私库授权。</p>
+<p>联网问答会筛选与问题相关的来源。改进高缩放下的文字、按钮和弹窗显示。</p>
+</div>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.0</h3><time datetime="2026-11-04">2026-11-04</time></div><h4>主要功能改进</h4><p>新增作业页，可查看试卷、生成参考答案。</p><p>支持按课程设置 AI 生成和提交。</p><p>课程置顶与雨课堂同步，支持未完成作业桌面提醒。</p><p>支持覆盖升级，卸载时可保留数据。</p></div>
+<div class="release-entry">
+<div class="release-heading"><h3>0.1.0</h3><time datetime="2026-11-02">2026-11-02</time></div><h4>主要功能</h4><p>扫码或 Cookie 登录，查看雨课堂课程。</p><p>课堂自动签到、点名提醒，AI 答题与多模型连接。</p><p>账号配置隔离、本地设置保存与运行日志。</p></div>
+</details></div></div>
+</div>
+</section>
+</main></div>
+<button type="button" id="interaction-toggle" class="secondary" aria-expanded="false" aria-controls="room-interaction">随堂互动</button>
+<aside id="room-interaction" class="interaction" inert>
+<div class="section-heading">
+<h2>随堂互动</h2><span class="badge" id="problem-count" aria-hidden="false">0 题</span></div>
+<div class="classroom-tabs" role="tablist" aria-label="随堂互动">
+<button type="button" id="classroom-answers-tab" role="tab" aria-controls="classroom-answers" aria-selected="true">答题</button>
+<button type="button" id="classroom-danmu-tab" role="tab" aria-disabled="true" aria-description="暂不可用，请前往官方小程序发送弹幕" aria-selected="false" tabindex="-1">弹幕</button>
+<button type="button" id="classroom-contribution-tab" role="tab" aria-controls="classroom-contribution" aria-selected="false" tabindex="-1">投稿</button>
+</div>
+<div id="room-interaction-scroll"><div id="classroom-answers" role="tabpanel" aria-labelledby="classroom-answers-tab">
+<div id="problem-pagination" class="problem-pagination hidden"><div class="problem-position"><span id="problem-page-count"></span><span id="problem-status" class="problem-status"></span><span id="problem-kind" class="small hidden">投票</span></div><button id="prev-problem" class="secondary" type="button" aria-label="上一题" title="上一题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5-7 7 7 7"/></svg></button><button id="next-problem" class="secondary" type="button" aria-label="下一题" title="下一题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10 5 7 7-7 7"/></svg></button></div>
+<div id="problems"></div></div>
+
+<div id="classroom-contribution" class="classroom-message-body hidden" role="tabpanel" aria-labelledby="classroom-contribution-tab">
+<form id="contribution-form" novalidate><textarea id="contribution-text" rows="3" maxlength="5000" placeholder="输入投稿内容" aria-label="投稿内容" required></textarea><button id="contribution-send" class="secondary">发送投稿</button>
+</form></div>
+</div></aside>
+<dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-help">
+<form class="dialog-body" id="update-form" autocomplete="off">
+<button id="update-close" class="close" type="button" aria-label="关闭授权设置">×</button>
+<h2 id="update-title">GitHub 私库授权</h2>
+<p id="update-help">在 <a href="https://github.com/settings/personal-access-tokens/new?name=BreakthroughTheMirrors+updates&amp;target_name=OxygenSama&amp;contents=read" target="_blank" rel="noopener noreferrer">GitHub 创建只读令牌</a>，仅选择 BreakthroughTheMirrors 仓库，权限设为 Contents 只读。</p>
+<p class="muted small">验证通过后，令牌会加密保存在本机。也可跳过授权，直接在浏览器查看发布页。</p>
+<label for="update-token">访问令牌</label>
+<input type="password" id="update-token" placeholder="github_pat_…" autocomplete="off" spellcheck="false" maxlength="512" aria-describedby="update-access-error">
+<p role="status" class="small" id="update-access-error" hidden></p>
+<div class="dialog-actions">
+<button type="button" class="secondary" id="update-forget" hidden>移除授权</button>
+<button type="button" class="secondary" id="update-cancel">取消</button>
+<button type="submit" class="primary" id="update-save">验证并保存</button>
+</div>
+</form></dialog>
+<dialog id="api-help-dialog" aria-labelledby="api-help-title">
+<div class="dialog-body">
+<button id="api-help-close" class="close" type="button" aria-label="关闭配置说明">×</button>
+<h2 id="api-help-title">配置 API 连接</h2>
+<ol><li>从模型服务商获取接口地址、模型 ID 和 API Key。</li><li>点「＋」新增连接。每输入一个模型 ID，按回车添加，再点「保存配置」。</li><li>点「测试连接」逐一检查此连接的模型。修改已有连接时，密钥留空会保留原值。</li></ol>
+</div></dialog>
+<dialog id="connection-delete-dialog" aria-labelledby="connection-delete-title">
+<div class="dialog-body">
+<h2 id="connection-delete-title">删除连接？</h2><p id="connection-delete-name"></p>
+<div class="dialog-actions"><button id="connection-delete-cancel" class="secondary" type="button">取消</button><button id="connection-delete-confirm" class="primary" type="button">删除</button></div>
+</div></dialog>
+<dialog id="chat-delete-dialog" aria-labelledby="chat-delete-title">
+<div class="dialog-body">
+<h2 id="chat-delete-title">删除对话？</h2><p id="chat-delete-name"></p>
+<div class="dialog-actions"><button id="chat-delete-cancel" class="secondary" type="button">取消</button><button id="chat-delete-confirm" class="primary" type="button">删除</button></div>
+</div></dialog>
+<dialog id="chat-image-dialog" aria-label="查看图片"><div class="dialog-body"><button id="chat-image-close" class="close" aria-label="关闭图片">×</button><img id="chat-image-full" alt="放大的图片" draggable="false"></div></dialog>
+<dialog id="notice-dialog" aria-labelledby="notice-title">
+<div class="dialog-body">
+<h2 id="notice-title" tabindex="-1" autofocus>使用须知与隐私</h2>
+<div class="notice-copy"></div>
+<div class="dialog-actions"><button id="notice-exit" class="secondary">退出软件</button><button id="notice-accept" class="primary">同意并进入</button></div>
+</div></dialog>
+<dialog id="fullscreen-guide" aria-labelledby="fullscreen-guide-title" aria-describedby="fullscreen-guide-instructions">
+<div class="dialog-body">
+<h2 id="fullscreen-guide-title" tabindex="-1" autofocus>全屏翻页</h2>
+<div id="fullscreen-guide-instructions">
+<div class="fullscreen-guide-slide">
+<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>点左侧，上一页</span>
+<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>点右侧，下一页</span>
+</div>
+<p class="fullscreen-guide-wheel">鼠标滚轮可翻页</p>
+<p class="fullscreen-guide-hint small">点击任意处关闭</p>
+</div>
+</div></dialog>
+<dialog id="room-tools-dialog" aria-labelledby="room-tools-title">
+<div class="dialog-body">
+<button id="room-tools-close" type="button" class="icon-close" aria-label="关闭">×</button>
+<div>
+<div class="room-tools-heading"><h2 id="room-tools-title">课堂工具</h2></div>
+<div class="room-tools-fields">
+<div class="setting-row room-deck-row"><span>课件</span>
+<div class="room-tool-actions"><select id="presentations" aria-label="切换课件"></select><button id="slide-download" class="secondary" type="button" disabled>下载 PDF</button></div></div>
+<div class="setting-row"><span id="allow-retry-label">显示补交入口</span><input id="allow-retry" type="checkbox" role="switch" aria-labelledby="allow-retry-label"></div>
+</div>
+<div class="classroom-ai-options">
+<label>自动生成答案<select id="classroom-ai-model" aria-label="自动生成随堂答案"><option value="off">不使用</option></select></label>
+<label>自动提交<select id="classroom-ai-submit" aria-label="自动提交随堂答案"><option value="off">关闭</option><option value="immediate">立即</option><option value="1min">1分钟后</option><option value="5min">5分钟后</option></select></label>
+</div>
+<details class="room-activity">
+<summary>课堂动态</summary>
+<div id="timeline" class="timeline"></div>
+</details>
+</div>
+</div></dialog>
+<dialog id="login-dialog" aria-labelledby="login-title">
+<div class="dialog-body">
+<div class="login-header">
+<h2 id="login-title">扫码登录</h2>
+<form method="dialog"><button class="close" aria-label="关闭">×</button>
+</form></div>
+<div id="login-panels" class="login-panels">
+<div class="login-node"><label for="rain-node">雨课堂节点</label><select id="rain-node" aria-label="雨课堂节点"><option value="www.yuketang.cn">通用雨课堂</option><option value="changjiang.yuketang.cn" selected>长江雨课堂</option><option value="pro.yuketang.cn">荷塘雨课堂</option><option value="huanghe.yuketang.cn">黄河雨课堂</option></select></div>
+<section class="login-panel">
+<div id="qr-box" class="qr-box"><img id="qr-image" class="hidden" alt="雨课堂登录二维码"><span id="qr-placeholder">正在获取二维码…</span><button id="qr-refresh" class="qr-refresh hidden" aria-label="刷新二维码" title="刷新二维码"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#refresh-icon"/></svg></button></div><p id="login-status" aria-live="polite"></p>
+</section>
+</div>
+</div></dialog>
+<dialog id="close-dialog" aria-labelledby="close-title">
+<div class="dialog-body">
+<button id="close-dismiss" class="close" type="button" aria-label="关闭弹窗">×</button>
+<h2 id="close-title" tabindex="-1" autofocus>关闭窗口</h2>
+<form id="close-form" method="dialog">
+<fieldset class="close-choices" aria-label="关闭方式">
+<label><input type="radio" name="closeBehavior" value="minimize" checked>最小化到托盘</label>
+<label><input type="radio" name="closeBehavior" value="quit">退出程序</label>
+</fieldset>
+<div class="dialog-actions"><button id="close-cancel" class="secondary" type="button">取消</button><button class="primary" type="submit">确定</button></div>
+</form>
+</div></dialog>
+<dialog id="profile-dialog">
+<div class="dialog-body">
+<button id="profile-close" class="close" aria-label="关闭资料">×</button>
+<h2>雨课堂账号</h2>
+<div id="profile-details"></div>
+<div class="profile-actions"><button id="profile-logout" class="secondary">退出登录</button></div>
+</div></dialog>
+<dialog id="speech-dialog" aria-labelledby="speech-title" aria-describedby="speech-description">
+<div class="dialog-body">
+<h2 id="speech-title" tabindex="-1" autofocus>部署听力模型</h2>
+<p id="speech-description"></p>
+<div id="speech-detail-progress" class="speech-progress" hidden>
+<div><span id="speech-detail-message" role="status"></span><span id="speech-detail-percent"></span></div>
+<progress aria-label="听力模型部署进度" max="100"></progress></div>
+<div class="dialog-actions">
+<button type="button" id="speech-later" class="secondary">暂不部署</button>
+<span id="speech-countdown" hidden></span>
+<button type="button" id="speech-deploy" class="primary">部署</button>
+</div></div></dialog>
+<dialog id="course-ai-dialog" aria-labelledby="course-ai-title"><div class="dialog-body"><button id="course-ai-close" class="close" aria-label="关闭课程管理">×</button>
+<h2 id="course-ai-title">课程管理</h2>
+<fieldset id="course-ai-controls">
+<form id="course-ai-add-form" class="course-policy-add"><select id="course-ai-add" aria-label="选择课程"></select><button class="secondary" id="course-ai-add-button">添加</button>
+</form>
+<div id="course-manager-list" class="course-manager-list" role="list" aria-label="已添加课程"></div>
+</fieldset>
+</div></dialog>
+<dialog id="homework-plan-dialog" aria-labelledby="homework-plan-name">
+<button id="homework-plan-close" class="close" type="button" aria-label="关闭作业详情">×</button>
+<header class="homework-card-heading homework-plan-heading">
+<h2 id="homework-plan-name"></h2>
+<span id="homework-plan-phase" class="homework-phase" role="status"></span>
+</header>
+<div id="homework-plan-scroll">
+<div id="homework-plan-result" role="status" hidden></div>
+<button id="homework-placeholder" type="button" aria-disabled="true">未开始作答</button>
+<section id="homework-preview" aria-label="试卷题目" hidden>
+<div id="homework-preview-group" class="homework-preview-group" hidden></div>
+<div id="homework-preview-page">
+<span class="homework-preview-position" aria-live="polite" aria-atomic="true">
+<span id="homework-preview-index"></span>
+<span id="homework-preview-state"></span>
+<span id="homework-preview-kind" hidden>多选</span>
+</span>
+<div id="homework-preview-question" class="homework-preview-question"></div>
+<div id="homework-plan-content" hidden></div>
+</div>
+</section>
+</div>
+<nav id="homework-preview-nav" aria-label="选题" hidden>
+<div id="homework-question-strip" role="group" aria-label="题号"></div>
+<button id="homework-preview-prev" class="secondary" type="button" aria-label="上一题"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg></button>
+<button id="homework-preview-next" class="secondary" type="button" aria-label="下一题"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+</nav>
+<div class="dialog-actions">
+<button id="homework-plan-cancel" class="secondary" type="button" hidden>取消处理</button>
+<button id="homework-plan-manual" class="secondary" type="button" hidden>查看原作业</button>
+<button id="homework-plan-explanation" class="secondary" type="button" hidden>生成解析</button>
+<button id="homework-plan-takeover" class="secondary" type="button" hidden>接管答题</button>
+<button id="homework-plan-generate" class="secondary" type="button">生成答案</button>
+<button id="homework-plan-submit" class="primary" type="button" disabled>提交试卷</button>
+</div>
+</dialog>
+<dialog id="homework-overwrite-dialog" aria-labelledby="homework-overwrite-title" aria-describedby="homework-overwrite-message">
+<button id="homework-overwrite-close" class="close" type="button" aria-label="关闭并保留原答案">×</button>
+<h2 id="homework-overwrite-title">是否覆盖已有答案？</h2>
+<p id="homework-overwrite-message"></p>
+<div class="dialog-actions">
+<button id="homework-overwrite-allow" type="button" class="secondary">允许覆盖</button>
+<button id="homework-overwrite-keep" type="button" class="primary" autofocus>保留原答案</button>
+</div>
+</dialog>
+<section id="notifications-panel" popover role="dialog" aria-labelledby="notifications-title">
+
+<header>
+<h2 id="notifications-title">通知</h2><button type="button" id="notifications-read-all" class="secondary" aria-label="全部已读" title="全部已读" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 13 4 4L17 7m-4 10 8-8"/></svg></button>
+</header>
+<div id="notifications-list"></div>
+</section>
+<dialog id="notification-detail-dialog" aria-labelledby="notification-detail-title">
+<div class="dialog-body">
+<div class="notification-detail-heading">
+<h2 id="notification-detail-title"></h2><button type="button" id="notification-detail-close" class="close" aria-label="关闭">×</button></div>
+<div id="notification-detail-body"></div>
+</div></dialog>
+<div id="toast-stack" class="toast-stack" popover="manual" role="region" aria-label="提示" aria-live="polite" aria-relevant="additions"></div><script src="/selects.js"></script><script src="/ai-policy.js"></script><script src="/form-validation.js"></script><script src="/settings.js"></script><script src="/notice.js"></script><script src="/ui-motion.js"></script><script src="/course-pins.js"></script><script src="/checkin-schedule.js"></script><script src="/katex.min.js"></script><script src="/purify.min.js"></script><script src="/chat-view.js"></script><script src="/chat-progress.js"></script><script src="/chat-files.js"></script><script src="/classroom-questions.js"></script><script src="/homework-paper.js"></script><script src="/acrylic.js"></script><script src="/speech-deployment.js"></script><script src="/updates.js"></script><script src="/app.js"></script></body></html>

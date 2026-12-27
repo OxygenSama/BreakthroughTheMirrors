@@ -1,0 +1,33 @@
+{
+  "name": "breakthroughthemirrors",
+  "version": "0.2.228",
+  "private": true,
+  "main": "electron/main.cjs",
+  "description": "破镜：雨课堂本地客户端",
+  "scripts": {
+    "start": "node electron/launch.cjs",
+    "test": "node --test test/*.test.cjs",
+    "desktop": "node electron/launch.cjs",
+    "prepare:vault": "node scripts/prepare-vault.cjs",
+    "check:release": "node scripts/audit-source.cjs",
+    "start:service": "node server.cjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "electron": "^45.2.1",
+    "pe-library": "0.4.1",
+    "resedit": "1.7.2"
+  },
+  "author": "破镜",
+  "dependencies": {
+    "dompurify": "^3.4.17",
+    "fflate": "^0.8.3",
+    "katex": "^0.19.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "ws": "8.22.0"
+  },
+  "productName": "破镜"
+}

@@ -1,0 +1,2 @@
+function createRestart({app,getWindow,flush,args,onError,execPath}){let restarting=false;return async()=>{if(restarting)return;restarting=true;try{const window=getWindow();if(window&&!window.isDestroyed())await window.webContents.executeJavaScript('window.pojingPrepareRestart ? window.pojingPrepareRestart() : true');await flush();app.relaunch({args:args.filter(a=>a!=='--autostart'),...(execPath?{execPath}:{})});app.quit();}catch(error){restarting=false;onError(error);}};}
+module.exports={createRestart};

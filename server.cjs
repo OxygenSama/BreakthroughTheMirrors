@@ -1,0 +1,415 @@
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {Platform,PlatformError}=require('./lib/platform.cjs');
+const ROOT=__dirname;
+const FONT_FILES=new Set([
+ '/assets/fonts/SanGrotesque.woff2',
+ '/assets/fonts/InterVariable.woff2',
+ '/assets/fonts/InterVariable-Italic.woff2',
+ '/assets/fonts/SourceHanSansCN-VF.otf.woff2'
+]);
+const {DEFAULT_PORT,localPort}=require('./lib/local-service.cjs');
+const standalone=require.main===module;
+const {DEFAULT_ORIGIN,rainOrigin}=require('./lib/rain-node.cjs');
+const {AccountConnections}=require('./lib/account-connections.cjs');
+const {resolvePolicy}=require('./public/ai-policy.js');
+const {classroomQuestions,supportsAI}=require('./public/classroom-questions.js');
+
+function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,aiOwnerId=null,onAIConfig=()=>{},savedSession=null,onSession=()=>{},getOfficialCookie=null,getOfficialExamSession,log=null,getAutomationSettings=()=>null,speech=null,homeworkJobs=[],onHomeworkJobs=()=>{},homeworkDiscovery=[],onHomeworkDiscovery=()=>{},observedExams=[],onObservedExams=()=>{},webSearch=require('./lib/web-search.cjs').search,classroomSearch=webSearch,publicSourceFetch=fetch,slideFetch=fetch,chatHistory=require('./lib/chat-history.cjs').memoryChatHistory(),accountAvatar=require('./lib/account-avatar.cjs').createAccountAvatar()}={}){
+ const connections=new AccountConnections(aiConfig,aiOwnerId||savedSession?.profile?.id);let stopping=false;
+ const homework=require('./lib/homework.cjs').createHomeworkService({classroomExams:require('./lib/classroom-exams.cjs').createClassroomExams({initial:observedExams,persist:onObservedExams})});
+ if(savedSession?.cookie)platform.origin=rainOrigin(savedSession.origin||'https://changjiang.yuketang.cn');
+ if(savedSession?.cookie&&Array.isArray(savedSession.checkins))platform.checkins=new Map(savedSession.checkins.filter(x=>x?.owner===savedSession.profile?.id&&/^\d{1,30}$/.test(String(x?.id))&&Date.now()-Number(x.at)<4*60*60*1000).map(x=>[String(x.id),x]));
+ if(savedSession?.cookie){for(const item of savedSession.cookie.split(';')){const i=item.indexOf('=');if(i>0)platform.cookies.set(item.slice(0,i).trim(),item.slice(i+1).trim());}}
+ const syncAccount=()=>{if(connections.activate(active.profile))onAIConfig(connections.export());};
+ const persistSession=()=>{if(stopping)return;homeworkRunner.syncSession();if(active.profile?.id)lastVerifiedOwner=active.profile.id;syncAccount();if(active.profile&&active.cookie())onSession({cookie:active.cookie(),origin:active.origin,profile:active.profile,checkins:[...(active.checkins?.values()||[])]});};
+ let lastVerifiedOwner=savedSession?.profile?.id||platform.profile?.id||null;
+ const active=platform,token=crypto.randomBytes(32).toString('hex');
+ let mutation=false,pinQueue=Promise.resolve();
+ const homeworkWrites=new Set();
+ async function attachClassroomSlide(source,{lessonId,presentationId,index}){
+  source.requireLogin();
+  const lesson=source.lesson,deck=String(lesson?.presentationId??''),slide=lesson?.slides?.[index];
+  if(!lesson||lesson.id!==lessonId||deck!==presentationId||!Number.isSafeInteger(index)||index<0)throw new PlatformError('课件已切换，请重新添加');
+  if(!slide?.cover)throw new PlatformError('当前课件页尚未加载');
+  const data=await require('./lib/slide-image.cjs').loadSlideImage(slide.cover,slideFetch);
+  if(source.lesson!==lesson||String(lesson.presentationId??'')!==deck)throw new PlatformError('课件已切换，请重新添加');
+  return {data};
+ }
+ const peers=new Set;let origin='',restoreTimer,restoring=false;const sessionRestore={pending:!!savedSession?.cookie};
+ let officialRecovery;
+ async function recoverOfficial(source,owner,epoch){
+  if(officialRecovery)return officialRecovery;
+  const pending=require('./lib/session-recovery.cjs').recoverFromOfficial({platform:source,owner,epoch,getCookie:getOfficialCookie,isCurrent:()=>!stopping&&lastVerifiedOwner===owner});
+  officialRecovery=pending;try{return await pending;}finally{if(officialRecovery===pending)officialRecovery=null;}
+ }
+ async function restoreSession(){
+  if(stopping||restoring||!sessionRestore.pending)return;restoring=true;
+  const source=active;
+  try{try{await source.loadProfile();}catch(error){if(error.code!==401||!await recoverOfficial(source,lastVerifiedOwner,source.epoch))throw error;}sessionRestore.pending=false;persistSession();emit('state',state());}
+  catch(error){if(error.code===401){sessionRestore.pending=false;source.profile=null;}else if(sessionRestore.pending&&!stopping){clearTimeout(restoreTimer);restoreTimer=setTimeout(()=>restoreSession().catch(()=>{}),Math.min(2147483647,Math.max(10000,error.code===429?(Number(error.retryAt)||Date.now())-Date.now():10000)));restoreTimer.unref?.();}emit('state',state());}
+  finally{restoring=false;}
+ }
+ function cancelRestore(){if(sessionRestore.pending&&restoring)active.epoch++;sessionRestore.pending=false;clearTimeout(restoreTimer);}
+
+ function selectLoginOrigin(value){
+  if(value===undefined)return;
+  const next=rainOrigin(value);
+  if(next===active.origin)return;
+  if(active.profile)throw new PlatformError('退出登录后可切换雨课堂节点');
+  lastVerifiedOwner=null;active.logout();
+  active.origin=next;
+ }
+
+ const lessonAI=new WeakMap();
+ const classroomSubmitTimers=new Set();
+ function lessonAnswers(source,id){
+  const owner=source.profile?.id,epoch=source.epoch;
+  let cache=lessonAI.get(source);
+  if(!cache||cache.owner!==owner||cache.epoch!==epoch){
+   cache={owner,epoch,rooms:new Map()};
+   lessonAI.set(source,cache);
+  }
+  if(!cache.rooms.has(id))cache.rooms.set(id,new Map());
+  return cache.rooms.get(id);
+ }
+ function publicLesson(){
+  const lesson=active.publicLesson();
+  if(!lesson)return lesson;
+  const answers=lessonAnswers(active,lesson.id);
+  return {...lesson,aiAnswers:[...answers].map(([problemId,entry])=>({
+   problemId,pending:entry.pending,...(entry.result?{result:entry.result}:{}),
+   ...(entry.pending?{searchStatus:entry.searchStatus}:{})
+  }))};
+ }
+ const state=()=>{syncAccount();return {sessionRestore:{...sessionRestore},profile:active.profile,rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};};
+ const emit=(kind,data)=>{const payload=`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;for(const p of peers)p.write(payload);};
+ const speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
+  engine:speech,emit:status=>emit('speech-deployment',status)
+ });
+ const homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
+ const onState=()=>{persistSession();emit('state',state());};
+ const onNotice=n=>emit('notice',n);
+ async function solveClassroom(input){
+  const source=active,lesson=source.lesson,owner=source.profile?.id,epoch=source.epoch;
+  if(!owner)throw new PlatformError('请先登录雨课堂',401);
+  if(!lesson)throw new PlatformError('当前题目不可生成答案');
+  let supplement;
+  if(input.supplement!==undefined){
+   if(input.owner!==owner||input.lessonId!==lesson.id)throw new PlatformError('账号或课堂已切换，请重新添加图片');
+   const {image,note=''}=input.supplement||{};
+   if(typeof note!=='string'||note.length>2000)throw new PlatformError('补充说明最多 2000 字');
+   supplement={image:require('./lib/chat-attachments.cjs').imageData(image).data,note:note.trim()};
+  }
+  const id=String(input.problemId),answers=lessonAnswers(source,lesson.id),cached=answers.get(id);
+  const preferences=getAutomationSettings(),policy=resolvePolicy(preferences||{},owner,lesson.classroomId);
+  const automatic=input.automatic===true;
+  if(automatic&&(!preferences?.automation||!policy.generate))throw new PlatformError('当前课程未开启自动生成答案');
+  if(cached&&!supplement)return cached.operation;
+  const problem=classroomQuestions(source.publicLesson()).find(item=>item.id===id);
+  if(!problem||!supportsAI(problem.type)||!supplement&&(problem.submitted||problem.published&&problem.closed))throw new PlatformError('当前题目不可生成答案');
+  if(automatic&&!problem.published)throw new PlatformError('当前题目尚未发布');
+  syncAccount();
+  const model=policy.modelId?connections.current().forModel(policy.modelId):connections.current();
+  if(!model)throw new PlatformError('模型已删除，请重新选择');
+  if(!problem.cover&&!supplement)throw new PlatformError('找不到题目对应的课件');
+  const current=()=>source.lesson===lesson&&source.profile?.id===owner&&source.epoch===epoch;
+  const controller=new AbortController;
+  const entry={pending:true,result:cached?.result,controller};
+  const isLatest=()=>answers.get(id)===entry;
+  cached?.controller.abort();
+  entry.operation=Promise.resolve().then(async()=>{
+   const result=await model.solve(problem,{
+     supplement,signal:controller.signal,webSearch:true,search:classroomSearch,
+    loadImage:url=>require('./lib/slide-image.cjs').loadSlideImage(url,slideFetch,controller.signal),
+    readSources:(sources,options)=>require('./lib/classroom-sources.cjs').readClassroomSources(sources,{...options,fetcher:publicSourceFetch}),
+    onSearch:status=>{
+     entry.searchStatus=status;
+     if(current()&&isLatest())emit('state',state());
+    }
+   });
+   if(!isLatest())throw new PlatformError('已切换到新图片',409);
+   if(!current())throw new PlatformError('课堂已切换，结果不再显示');
+   if(entry.searchStatus)result.searchStatus=entry.searchStatus;
+   const eligible=()=>{
+    if(stopping||!current()||!isLatest()||controller.signal.aborted||supplement||input.submit!==true||!problem.published||automatic&&![1,2].includes(problem.type))return null;
+    const live=lesson.problems.find(item=>item.id===id);
+    if(!live||live.closed||live.submitted)return null;
+    const latest=getAutomationSettings(),selected=resolvePolicy(latest||{},owner,lesson.classroomId);
+    return selected.submit&&(!automatic||latest?.automation&&selected.generate&&selected.modelId===policy.modelId)?selected:null;
+   };
+   const submit=async()=>{
+    try{await source.answer({problemId:id,result:problem.type===5?result.answers.join('\n'):result.answers});result.submitted=true;}
+    catch(error){result.submissionError=error.message||'AI 答案提交失败';}
+   };
+   const selected=eligible();
+   if(selected?.submitDelayMs){
+    const timer=setTimeout(async()=>{
+     classroomSubmitTimers.delete(timer);
+     if(source.closed||eligible()?.submitDelayMs!==selected.submitDelayMs)return;
+     await submit();
+     if(current())emit('state',state());
+    },selected.submitDelayMs);
+    classroomSubmitTimers.add(timer);
+    timer.unref?.();
+   }else if(selected){
+    await submit();
+   }
+   entry.result=result;
+   return result;
+  }).catch(error=>{
+   if(!isLatest())throw new PlatformError('已切换到新图片',409);
+   if(cached?.result)answers.set(id,{...cached,pending:false,operation:Promise.resolve(cached.result)});
+   else answers.delete(id);
+   if(entry.searchStatus)error.searchStatus=entry.searchStatus;
+   throw error;
+  }).finally(()=>{entry.pending=false;if(current())emit('state',state());});
+  answers.set(id,entry);
+  emit('state',state());
+  return entry.operation;
+ }
+ active.on('session',persistSession);
+ active.on('state',onState);
+ active.on('notice',onNotice);
+ function json(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));}
+ const requestLimit=route=>(route.startsWith('/api/ai/chat')?110:route==='/api/ai/solve'?17:2)*1024*1024;
+ async function body(req,limit){let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw new PlatformError('请求数据过大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new PlatformError('JSON 格式不正确');}}
+ const server=http.createServer(async(req,res)=>{
+  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  if(req.headers.host!==new URL(origin).host||(req.headers.origin&&req.headers.origin!==origin)||req.headers['sec-fetch-site']==='cross-site')return json(res,403,{error:'仅允许本机页面访问'});
+  let url;
+  try { url=new URL(req.url,origin); } catch { return json(res,400,{error:'请求地址无效'}); }
+  const started=Date.now();let failureCode,lessonCounts,searchStatus;
+  if(url.pathname.startsWith('/api/'))res.once('finish',()=>log?.write('api.complete',{route:url.pathname,method:req.method,status:res.statusCode,duration_ms:Date.now()-started,code:failureCode,search_status:searchStatus,...lessonCounts}));
+  try{
+   if(url.pathname==='/api/bootstrap'&&req.method==='GET')return json(res,200,{app:'pojing-rain-classroom',token,origin,standalone,...state()});
+   if(url.pathname==='/api/events'&&req.method==='GET'){
+    if(url.searchParams.get('key')!==token)return json(res,403,{error:'请刷新页面'});
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive'});res.write(': connected\n\n');peers.add(res);const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),25000);req.on('close',()=>{clearInterval(heartbeat);peers.delete(res);});return;
+   }
+   if(url.pathname.startsWith('/api/')){
+    if(req.headers['x-local-token']!==token)return json(res,403,{error:'本地会话已失效，请刷新页面'});
+    if(url.pathname==='/api/classroom/danmu')return json(res,410,{error:'暂不可用，请前往官方小程序发送弹幕'});
+    if(url.pathname==='/api/speech-deployment'){
+     if(req.method==='GET')return json(res,200,speechDeployment.status());
+     if(req.method!=='POST')return json(res,405,{error:'不支持的请求方法'});
+     const {action,revision}=await body(req,4096);
+     const state=speechDeployment.status();
+     if(revision!==undefined&&revision!==state.revision)return json(res,200,state);
+     if(action==='deploy')return json(res,200,speechDeployment.deploy());
+     if(action==='skip')return json(res,200,speechDeployment.skip());
+     return json(res,400,{error:'未知的部署操作'});
+    }
+    const requestOwner=active.profile?.id,requestEpoch=active.epoch;
+    if(req.method==='GET'&&url.pathname==='/api/account/avatar'){
+     if(!active.profile)return json(res,200,{data:null});
+     const source=active,epoch=source.epoch,{id,avatar}=source.profile;
+     const current=()=>source.epoch===epoch&&source.profile?.id===id&&source.profile.avatar===avatar;
+     const data=url.searchParams.get('refresh')==='1'?await accountAvatar.refresh({id,avatar},current):accountAvatar.cached(id);
+     return json(res,200,{data:current()?data:null});
+    }
+    if(req.method==='GET'&&url.pathname==='/api/ai/chats'){active.requireLogin();return json(res,200,{threads:chatHistory.load(active.profile.id)});}
+    if(req.method==='GET'&&url.pathname==='/api/ai/source-icon'){active.requireLogin();return json(res,200,{data:await require('./lib/chat-images.cjs').resolveFavicon(url.searchParams.get('site'))});}
+    if(req.method==='GET'&&url.pathname==='/api/state')return json(res,200,state());
+    if(req.method==='GET'&&url.pathname==='/api/courses')return json(res,200,{courses:await require('./lib/courses.cjs').loadCourses(active)});
+    if(req.method==='GET'&&url.pathname==='/api/homework'){
+     const session=homeworkRunner.syncSession();
+     const list=await homework.scan(active,{force:url.searchParams.get('refresh')==='1'});
+     if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
+       session!==homeworkRunner.syncSession())throw new PlatformError('账号已切换',409);
+     return json(res,200,{...list,existingIds:homeworkRunner.observe(list,session)});
+    }
+    if(req.method==='GET'&&url.pathname==='/api/homework/history'){
+     return json(res,200,await homework.history(active,{force:url.searchParams.get('refresh')==='1'}));
+    }
+    if(req.method==='GET'&&url.pathname==='/api/homework/preview'){
+     const item=await homework.findItem(active,String(url.searchParams.get('id')||''),{historical:url.searchParams.get('history')==='1'});
+     if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch)throw new PlatformError('账号已切换',409);
+     if(!item)throw new PlatformError('未找到这份作业，请刷新',404);
+     const result=await require('./lib/homework-read.cjs').readHomeworkStep(homeworkRunner.preview(item),45000,'读取题目超时，请稍后重试');
+     if(!res.destroyed)return json(res,200,result);
+     return;
+    }
+    if(req.method==='GET'&&url.pathname==='/api/homework/target')return json(res,200,await homework.target(active,String(url.searchParams.get('id')||''),{historical:url.searchParams.get('history')==='1'}));
+    if(req.method==='GET'&&url.pathname==='/api/homework/answers')return json(res,200,homeworkRunner.answers(String(url.searchParams.get('id')||'')));
+    if(req.method==='GET'&&url.pathname==='/api/homework/jobs'){
+     const source=active,owner=source.profile?.id,epoch=source.epoch,background=url.searchParams.get('background')==='1';
+     if(url.searchParams.get('local')!=='1'){
+      if(background)homeworkRunner.syncCompleted().catch(()=>{});
+      else await homeworkRunner.syncCompleted();
+     }
+     if(source.profile?.id!==owner||source.epoch!==epoch)return json(res,409,{error:'账号已切换'});
+     return json(res,200,{jobs:homeworkRunner.status()});
+    }
+    if(req.method==='GET'&&url.pathname==='/api/notifications/detail'){
+     return json(res,200,await active.courseNoticeDetail(url.searchParams.get('id')||'',url.searchParams.get('title')||''));
+    }
+    if(req.method==='GET'&&url.pathname==='/api/lessons'){
+     const lessons=await active.lessons({discover:true});
+     lessonCounts={live_count:lessons.length,joined_count:lessons.filter(lesson=>lesson.rawJoined).length,course_log_count:lessons.filter(lesson=>lesson.source==='course-log').length};
+     return json(res,200,{lessons,notices:active.publicCourseNotices()});
+    }
+    if(req.method!=='POST')return json(res,405,{error:'不支持的请求方法'});
+    const input=await body(req,requestLimit(url.pathname));let result={};
+    if(url.pathname.startsWith('/api/homework/')&&(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
+     input.owner!==undefined&&String(input.owner)!==String(requestOwner)))return json(res,409,{error:'账号已切换，请重新选择作业'});
+    if(standalone&&url.pathname==='/api/shutdown'){json(res,200,{stopped:true});setTimeout(()=>{persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();server.close();server.closeAllConnections();},100);return;}
+    if(url.pathname==='/api/login/cancel'){active.loginAbort?.abort();return json(res,200,{});}
+    if(active.profile&&['/api/login/qr','/api/login/poll'].includes(url.pathname)){
+     return json(res,409,{error:'请先退出当前账号再重新扫码',code:409});
+    }
+    if(url.pathname==='/api/login/poll'){
+     const result=await active.poll();
+     homeworkRunner.syncSession();
+     return json(res,200,result);
+    }
+    if(url.pathname==='/api/courses/pin'){
+     const source=active,owner=source.profile?.id,epoch=source.epoch;
+     const operation=pinQueue.then(()=>{if(active.profile?.id!==owner||active.epoch!==epoch)throw new PlatformError('账号已切换，未置顶');return require('./lib/courses.cjs').setCoursePinned(source,input.id,input.pinned);});
+     pinQueue=operation.catch(()=>{});return json(res,200,await operation);
+    }
+    if(url.pathname==='/api/ai/chats/save'){active.requireLogin();if(String(input.owner)!==String(active.profile.id))throw Error('账号已切换，未保存');return json(res,200,chatHistory.save(active.profile.id,input.threads));}
+    if(url.pathname==='/api/ai/chat-attachment'){active.requireLogin();return json(res,200,await require('./lib/chat-attachments.cjs').prepareAttachment(input));}
+    if(url.pathname==='/api/ai/chat-slide')return json(res,200,await attachClassroomSlide(active,input));
+    if(url.pathname==='/api/ai/chat-image'){active.requireLogin();return json(res,200,{data:await require('./lib/chat-images.cjs').resolveImage(input.url)});}
+    if(url.pathname==='/api/ai/chat-title'){active.requireLogin();syncAccount();const source=active,owner=active.profile.id,current=connections.current(),selected=current.items.get(String(input.connectionId));if(!selected)throw Error('请选择模型');const client=new (require('./lib/ai.cjs').AI)(current.fetcher);client.configure(selected);const title=await client.complete([{role:'system',content:'将用户问题概括为简短的会话标题，最多12个汉字或6个英文单词，只返回标题，不回答问题，不加引号。'},{role:'user',content:String(input.question||'').slice(0,1500)}]);if(source.profile?.id!==owner)throw Error('账号已切换');return json(res,200,{title:title.replace(/[\r\n]/g,' ').replace(/^["“]|["”]$/g,'').slice(0,60)});}
+    if(url.pathname==='/api/ai/chat-stream'){
+     active.requireLogin();if(input.owner!==undefined&&String(input.owner)!==String(active.profile.id))throw Error('账号已切换，未发送');syncAccount();const source=active,owner=source.profile.id,epoch=source.epoch,current=connections.current(),selected=input.connectionId?current.items.get(String(input.connectionId)):current.config;if(!selected)throw Error('请选择模型');const client=new (require('./lib/ai.cjs').AI)(current.fetcher);client.configure(selected);const controller=new AbortController;
+     const sameAccount=()=>source.profile?.id===owner&&source.epoch===epoch;const accountChanged=()=>{if(!sameAccount())controller.abort();};source.on('state',accountChanged);res.on('close',()=>{if(!res.writableEnded)controller.abort();});res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});const send=value=>{if(!sameAccount()){controller.abort();return;}if(!res.destroyed)res.write(JSON.stringify(value)+'\n');};
+     try{const result=await client.chatStream(input.messages,{latestRequest:input.latestRequest,webSearch:input.webSearch===true,search:webSearch,signal:controller.signal,onProgress:progress=>send({progress}),onDelta:delta=>send({delta}),onImages:images=>send({images})});if(result.searches?.length){const sources=require('./lib/chat-tools.cjs').sourcesForReply(result.searches,result.finalReply);if(sources.length)send({sources:sources.map(({title,url})=>({title,url}))});}send({done:true,completedAt:Date.now()});}catch(error){if(!controller.signal.aborted)send({error:error.message||'生成失败'});}finally{source.off('state',accountChanged);res.end();}return;
+    }
+    if(url.pathname==='/api/ai/solve'){
+     const result=await solveClassroom(input);
+     searchStatus=result.searchStatus;
+     return json(res,200,result);
+    }
+    if(url.pathname==='/api/ai/test'){
+     syncAccount();
+     const source=active,owner=active.profile?.id,epoch=source.epoch,connection=connections.current();
+     if(input.owner!==undefined&&String(input.owner)!==String(owner))throw new PlatformError('账号已切换');
+     const result=input.url||connection.group(connection.activeId).length>1?await connection.testConnection(input):await connection.test();
+     if(active.profile?.id!==owner||source.epoch!==epoch)throw new PlatformError('账号已切换');
+     return json(res,200,result);
+    }
+    if(url.pathname==='/api/homework/explanation'){
+     const source=active,owner=source.profile?.id,epoch=source.epoch;
+     const item=await homework.findItem(source,input.id,{historical:input.historical===true});
+     if(source.profile?.id!==owner||source.epoch!==epoch)throw new PlatformError('账号已切换');
+     if(!item)throw new PlatformError('未找到这份作业');
+     if(!res.destroyed)return json(res,200,{job:homeworkRunner.requestExplanation(item)});
+     return;
+    }
+    if(url.pathname==='/api/homework/cancel')return json(res,200,{jobs:homeworkRunner.cancel(String(input.id))});
+    if(url.pathname==='/api/homework/manual'){
+     if(!requestOwner||String(input.owner)!==String(requestOwner))throw new PlatformError('请重新选择作业',409);
+     const item=await homework.findItem(active,String(input.id));
+     if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch)throw new PlatformError('账号已切换',409);
+     if(!item)throw new PlatformError('未找到这份作业，请刷新',404);
+     homeworkRunner.selectManual(item);
+     const target=await homework.target(active,item.id);
+     if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch)throw new PlatformError('账号已切换',409);
+     return json(res,200,target);
+    }
+    if(url.pathname==='/api/homework/takeover')return json(res,410,{error:'手动作答的作业不会被接管',code:410});
+    const homeworkWrite=/^\/api\/homework\/(start|retry|begin|adopt|generate|submit)$/.test(url.pathname);
+    const homeworkKey=homeworkWrite?String(active.profile?.id)+':'+String(input.id):null;
+    if(homeworkWrite){
+     if(homeworkWrites.has(homeworkKey))return json(res,409,{error:'这份作业正在处理，请查看进度详情'});
+     homeworkWrites.add(homeworkKey);
+    }else{
+     if(mutation)return json(res,409,{error:'操作进行中，请稍候'});
+     mutation=true;
+    }
+    try{
+     switch(url.pathname){
+      case '/api/homework/begin':case '/api/homework/adopt':
+      case '/api/homework/generate':case '/api/homework/submit':{
+       if(!requestOwner||input.owner!==requestOwner)throw new PlatformError('请重新选择作业',409);
+       const action=url.pathname.split('/').at(-1);
+       if(action==='submit'&&(input.confirmed!==true||typeof input.revision!=='string'||!input.revision))throw new PlatformError('请重新打开详情并确认交卷',409);
+       if(action==='adopt'&&(input.overwrite!==undefined&&typeof input.overwrite!=='boolean'||
+         input.overwrite===true&&(typeof input.revision!=='string'||!input.revision)))throw new PlatformError('请重新接管并确认覆盖',409);
+       const item=await homework.findItem(active,String(input.id));
+       const check=()=>{
+        if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch)throw new PlatformError('账号已切换，请重新选择作业',409);
+       };
+       check();
+       if(!item)throw new PlatformError('未找到这份作业，请刷新',404);
+       if(res.destroyed)return;
+       const job=action==='submit'?await homeworkRunner.turnIn(item,input.entries,input.revision):
+        action==='adopt'?await homeworkRunner.adopt(item,{overwrite:input.overwrite,revision:input.revision}):
+        action==='generate'?await homeworkRunner.generate(item):
+        await homeworkRunner.requestStart(item,{useAI:false,interactive:true});
+       check();result={job};break;
+      }
+      case '/api/homework/start':{
+       const source=active,owner=source.profile?.id,epoch=source.epoch;
+       const list=await homework.scan(source);
+       if(source.profile?.id!==owner||source.epoch!==epoch)throw new PlatformError('账号已切换，请重新选择作业',409);
+       const item=list.items.find(i=>i.id===String(input.id));
+       if(!item)throw new PlatformError('未找到这份待完成作业');
+       result={job:await homeworkRunner.requestStart(item,{useAI:input.ai===true,interactive:true})};break;
+      }
+      case '/api/homework/confirm-start':case '/api/homework/defer-start':
+      case '/api/homework/review-shown':case '/api/homework/review':case '/api/homework/save-retained':
+       return json(res,410,{error:'操作已更新，请刷新作业详情',code:410});
+      case '/api/homework/retry':result={jobs:await homeworkRunner.retry(String(input.id))};break;
+      case '/api/ai/config':syncAccount();if(input.owner!==undefined&&String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().save(input);onAIConfig(connections.save());break;
+      case '/api/ai/chat':{syncAccount();const owner=active.profile?.id;if(!owner)throw new PlatformError('请先登录');result=await connections.current().chat(input.messages);if(active.profile?.id!==owner)throw new PlatformError('账号已切换，结果不再显示');break;}
+      case '/api/ai/delete':syncAccount();if(String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().remove(String(input.id));onAIConfig(connections.save());break;
+      case '/api/ai/select':syncAccount();result=connections.current().select(input.id);onAIConfig(connections.save());break;
+      case '/api/login/qr':cancelRestore();lastVerifiedOwner=null;selectLoginOrigin(input.rainOrigin);result=await active.qr();break;
+      case '/api/session/check':{if(!sessionRestore.pending&&!active.profile&&!lastVerifiedOwner)active.requireLogin();const source=active,owner=source.profile?.id||lastVerifiedOwner,epoch=source.epoch;try{try{result=active.checkSession?await active.checkSession():{profile:await active.loadProfile(),checked:true};}catch(error){if(error.code!==401||!await recoverOfficial(source,owner,epoch))throw error;result={profile:source.profile,checked:true,credentialsUpdated:true,recoveredFromOfficial:true};}sessionRestore.pending=false;clearTimeout(restoreTimer);persistSession();}catch(error){if(!active.profile)emit('state',state());throw error;}break;}
+      case '/api/logout':cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;
+      case '/api/enter':await active.enter(String(input.id??''));result={lesson:publicLesson()};break;
+      case '/api/checkin':await active.checkin(String(input.id??''));result={accepted:true};break;
+      case '/api/room/refresh':{if(!active.lesson||active.lesson.id!==String(input.id))throw new PlatformError('当前课堂已切换');const source=active,lesson=source.lesson;await source.refreshClassroom();if(source.lesson!==lesson)throw new PlatformError('当前课堂已切换');result={lesson:publicLesson()};break;}
+      case '/api/presentation':result={slides:await active.presentation(String(input.id??''))};break;
+      case '/api/leave':active.disconnect({emit:false});active.lesson=null;result=state();break;
+      case '/api/classroom/contribution':
+       if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
+        input.owner!==undefined&&input.owner!==requestOwner||input.lessonId!==undefined&&input.lessonId!==active.lesson?.id){
+        return json(res,409,{error:'课堂已切换，未发送投稿'});
+       }
+       result=await active.contribute(input.content);break;
+      case '/api/answer':result=await active.answer(input);break;
+      default:return json(res,404,{error:'接口不存在'});
+     }
+     emit('state',state());return json(res,200,result);
+    }finally{if(homeworkWrite)homeworkWrites.delete(homeworkKey);else mutation=false;}
+   }
+   if(req.method!=='GET')return json(res,405,{error:'不支持的请求方法'});
+   if(FONT_FILES.has(url.pathname)){
+    const data=await fs.promises.readFile(path.join(ROOT,'public',url.pathname));
+    res.writeHead(200,{'Content-Type':'font/woff2','Content-Length':data.length,
+     'Cross-Origin-Resource-Policy':'same-origin','Cache-Control':'private, max-age=3600'});
+    return res.end(data);
+   }
+   const files={'/katex.min.js':'../node_modules/katex/dist/katex.min.js','/purify.min.js':'../node_modules/dompurify/dist/purify.min.js','/':'index.html','/app.js':'app.js','/chat-view.js':'chat-view.js','/chat-progress.js':'chat-progress.js','/chat-files.js':'chat-files.js','/settings.js':'settings.js','/updates.js':'updates.js','/speech-deployment.js':'speech-deployment.js','/ai-policy.js':'ai-policy.js','/form-validation.js':'form-validation.js','/notice.js':'notice.js','/ui-motion.js':'ui-motion.js','/homework-paper.js':'homework-paper.js','/acrylic.js':'acrylic.js','/course-pins.js':'course-pins.js','/checkin-schedule.js':'checkin-schedule.js','/classroom-questions.js':'classroom-questions.js','/selects.js':'selects.js','/style.css':'style.css','/study.css':'study.css','/conversation.css':'conversation.css'};
+   const file=files[url.pathname];if(!file)return json(res,404,{error:'文件不存在'});
+   res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+   const type={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[path.extname(file)];
+   const bytes=await fs.promises.readFile(path.join(ROOT,'public',file)).catch(error=>{
+    if(error.code==='ENOENT')throw new PlatformError('程序资源缺失，请重新安装破镜',404);
+    throw error;
+   });
+   res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store'});res.end(bytes);
+  }catch(e){
+   failureCode=e.code;
+   if(url.pathname==='/api/ai/solve')searchStatus=e.searchStatus;
+   log?.error(e,{source:'server'});
+   if(e.code===429&&Number.isFinite(e.retryAt))res.setHeader('Retry-After',String(Math.max(1,Math.ceil((e.retryAt-Date.now())/1000))));
+   json(res,[401,403,404,429].includes(e.code)?e.code:400,{error:e.message||'操作失败',code:e.code??-1,...(Number.isFinite(e.retryAt)?{retryAt:e.retryAt}:{}),...(e.checkinFailed?{checkinFailed:true}:{}),...(searchStatus?{searchStatus}:{})});
+  }
+ });
+ server.on('close',()=>{clearTimeout(restoreTimer);for(const timer of classroomSubmitTimers)clearTimeout(timer);classroomSubmitTimers.clear();homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();});
+ async function observeExamUrl(url){const added=await homework.observeExam(active,url);if(added)emit('homework-update',{});return added;}
+ return {server,observeExamUrl,examSession:(id,activity)=>homeworkRunner.examSession(id,activity),start:async()=>{if(savedSession?.cookie)await restoreSession();return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});});},state};
+}
+if(standalone){
+ Promise.resolve().then(()=>createServer({port:localPort()}).start()).then(origin=>{
+  console.log('破镜 '+origin);
+  console.log('凭据仅保存在内存中，按 Ctrl+C 停止服务。');
+  if(process.argv.includes('--open'))require('node:child_process').spawn('rundll32.exe',['url.dll,FileProtocolHandler',origin],{windowsHide:true,stdio:'ignore'});
+ }).catch(error=>{console.error('启动失败：'+error.message);process.exitCode=1;});
+}
+module.exports={createServer};
