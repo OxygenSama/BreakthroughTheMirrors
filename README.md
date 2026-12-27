@@ -41,7 +41,8 @@ npm.cmd start
 - 桌面端将设置和运行数据放在 `%APPDATA%\破镜`，下载的课件放在设置中选定的目录。凭据、对话和更新授权通过 Windows 用户账户加密保护。诊断日志是明文，请勿一并分享本机数据。
 - 各对话的文字和附件草稿分别保存在当前账户下。退出应用或退出登录时若草稿还未保存，默认返回检查。更新重启会等待输入、附件读取和保存完成。
 - 启用 AI 时，相关问题、材料、转写、消息和附件会发送给所选服务。启用联网搜索时会把检索词发送给搜索服务，也可能读取相关公开资料或指定的官方发布页。
-- 检索词指定 [MDN](https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects) 和单个 JavaScript 内置方法时，可直接核对文档。指定 [arXiv](https://info.arxiv.org/help/api/user-manual.html) 和带引号的完整英文论文标题时，会按标题查询作者、首次提交时间和摘要。同一轮问答可以复用已读取的资料。
+- 检索词指定 [MDN](https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects) 和单个 JavaScript 内置方法，或指定 [Python 标准库](https://docs.python.org/zh-cn/3/library/index.html) 和受支持的函数名时，可直接读取对应文档。指定 Python 版本时保留版本要求，避免误用滚动更新的文档。指定 [arXiv](https://info.arxiv.org/help/api/user-manual.html) 和带引号的完整英文论文标题时，会按标题查询作者、首次提交时间和摘要。同一轮问答可以复用已读取的资料。
+- 查公开文件时根据网站域名、标题和摘要优先匹配发布单位，辅助资料会附带来源提示。常规搜索找不到匹配项且未限定来源时，简短的数理概念可能交给[维基百科搜索接口](https://www.mediawiki.org/wiki/API:Search)补查。仅取单篇匹配条目的短摘录，复杂公式请点开原文核对。
 - 检查和下载更新时访问 GitHub。桌面更新保存在 `%APPDATA%\破镜\updates`。应用每次启动都会重新核对签名和文件内容，失败时使用上一个可用版本。更新不修改 Git 工作区、登录信息或课件。
 - 提交前请按 [发布步骤](GitHub发布.md) 检查暂存区。源码仓库不应包含个人设置、令牌、课堂资料、日志或编译产物。
 
