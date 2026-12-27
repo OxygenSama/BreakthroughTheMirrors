@@ -96,7 +96,8 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, v
       return {state:snapshot(manager.state())};
     }
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(value.trim())) return {error:'invalid-token'};
-    if (manager.state().retryAt) return {error:'rate-limit'};
+    const status = manager.state();
+    if (status.retryAt) return {error:status.error || 'rate-limit'};
     approval = {...Promise.withResolvers(), accepted:false};
     pendingToken = value.trim();
     try {
@@ -106,12 +107,14 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, v
   });
 
   powerMonitor.on('resume', manager.resume);
+  window.on?.('focus', manager.resume);
   return {
     start: manager.start,
     stop() {
       disposed = true;
       manager.stop();
       powerMonitor.removeListener('resume', manager.resume);
+      window.removeListener?.('focus', manager.resume);
       for (const channel of handles) ipcMain.removeHandler(channel);
     },
   };

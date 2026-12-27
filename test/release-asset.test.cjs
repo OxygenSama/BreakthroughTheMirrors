@@ -161,6 +161,16 @@ test('bad length, incomplete, overflowing, encoded or corrupt data never reaches
   assert(cancelled);
 });
 
+test('an unavailable update download respects the server delay despite a different local date', async () => {
+  const server = Date.UTC(2026, 0, 1);
+  const attempt = fixture(detail(), new Response(null, {status:503, headers:{
+    Date:new Date(server).toUTCString(), 'Retry-After':new Date(server + 3600000).toUTCString(),
+  }}));
+  const before = Date.now();
+  await assert.rejects(attempt.run(), error => error.code === 'network' &&
+    error.retryAt >= before + 3600000 && error.retryAt <= Date.now() + 3600000);
+});
+
 test('GitHub rate limits carry retry time and errors never echo private data', async () => {
   const reset = Math.floor(Date.now() / 1000) + 120;
   const limited = fixture(detail(), new Response(token, { status: 403, headers: {

@@ -17,7 +17,7 @@ npm.cmd run prepare:vault
 
 ## 日常上传
 
-以下命令在 `desktop-client` 中执行。示例假定要从 0.2.236 升到 0.2.237。
+以下命令在 `desktop-client` 中执行。示例假定要从 0.2.237 升到 0.2.238。
 
 ### 1. 核对仓库并同步
 
@@ -69,7 +69,7 @@ git diff --cached
 ### 5. 提交并推送
 
 ```powershell
-git commit -m "核对登录账号，保留对话草稿并避免重复操作，更新到 0.2.237"
+git commit -m "修正更新计时并在下载中断后按计划重试，更新到 0.2.238"
 git log -1 --format="%h %an <%ae> %s"
 git push -u origin main
 ```
@@ -107,15 +107,16 @@ Get-FileHash -LiteralPath ".\dist\BreakthroughTheMirrors-$version-win-x64.pjupda
 ## 准备好分发文件后再发布
 
 1. 打开 [新建 Release](https://github.com/OxygenSama/BreakthroughTheMirrors/releases/new)，选定上一步已验证的提交。若目标是 main，请先确认分支顶端仍然是这个提交。
-2. 创建与软件版本对应的标签，例如 `v0.2.237`。填写版本标题和简明更新内容。更换版本时使用新标签。
+2. 创建与软件版本对应的标签，例如 `v0.2.238`。填写版本标题和简明更新内容。更换版本时使用新标签。
 3. 将对应版本的 `.pjupdate` 作为发布附件上传，核对版本、文件名、大小和 SHA-256。另有普通安装包时，先在干净环境验收，再附上安装包和校验值。不要把私钥、令牌或用户目录一起上传。
 4. 未准备好时保存草稿。确认可以分发后，取消预发布勾选并选择 **Publish release**。详见 [GitHub 发布管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
 5. 在支持签名更新的较低版本中点「检查更新」，依次核对下载、安装、稍后重启、下一次启动后的版本号。再验证关闭自动更新后的手动检查。私库的发布内容仅对有访问权限的账号可见。
 
 ## 在客户端检查更新
 
-- **入口**在「设置 → 关于破镜」。默认启用自动更新，检查成功后间隔 24 小时。程序关闭期间不会运行，下次启动或从休眠恢复时会核对是否到期。关闭开关后仍可手动检查，发现新版再点「安装更新」。
-- **失败重试**依次等待 15 分钟、1 小时、4 小时、24 小时，后续每天重试。遇到 GitHub 限流会遵守允许重试的时间。关闭开关会取消尚未完成的自动下载。
+- **入口**在「设置 → 关于破镜」。默认启用自动更新，检查成功后间隔 24 小时。程序关闭期间不会运行。下次启动、从休眠恢复或回到窗口时会核对是否到期。关闭开关后仍可手动检查，发现新版再点「安装更新」。
+- **失败重试**依次等待 15 分钟、1 小时、4 小时、24 小时，后续每天重试。检查或下载期间中断退出，下一次启动将这次中断计作一次失败。关闭开关会取消尚未完成的自动下载，主动取消不计入失败。
+- **服务器等待时间**从收到响应时算起。若 GitHub 限流或临时维护并指定等待时间，自动检查与手动重试均需等到允许的时间。系统时间调回到更早的日期后，应用按剩余间隔重新安排检查。
 - **私库授权**使用独立的 GitHub API 权限。Git 的 SSH 密钥仅用于同步源码。点「检查更新」，出现「私库授权」时打开创建令牌的链接，选择该仓库所属账号和 **Only select repositories**，仅选本仓库，权限设为 **Contents → Read-only**，填写合适的有效期。参见 [细粒度令牌管理](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) 和 [Releases 接口权限](https://docs.github.com/en/rest/releases/releases#list-releases)。
 - **验证并保存**时将令牌仅粘贴到本机授权框。验证成功后加密保存，失效或到期可在「管理授权」更换或移除。移除本地授权后，如需彻底停用，请在 GitHub 一并撤销。不要把令牌写入源码、命令行、截图或安装包。也可以跳过授权，登录 GitHub 后通过浏览器查看[发布页](https://github.com/OxygenSama/BreakthroughTheMirrors/releases)。
 - **发现新版**后，客户端只处理更高的三段数字正式版本，跳过草稿和预发布。下载前会核对 [GitHub 附件元数据](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。没有匹配附件或新版本需要不同运行环境时，点「查看新版」打开发布页。

@@ -149,6 +149,26 @@ test('rate limits derive an absolute retry time from delay, date or reset header
   }
 });
 
+test('retry delays begin when the response arrives and absolute dates use the server clock', async () => {
+  const serverTime = now - 24 * 60 * 60000;
+  for (const [status, extra, delay] of [
+    [429, { 'Retry-After': '30' }, 30000],
+    [503, { 'Retry-After': '2400' }, 2400000],
+    [429, { 'Retry-After': new Date(serverTime + 120000).toUTCString() }, 120000],
+    [429, { 'X-RateLimit-Reset': String(serverTime / 1000 + 7200) }, 7200000],
+    [429, { 'Retry-After': '8900000000000' }, 60000],
+  ]) {
+    let at = now;
+    const fetcher = async () => {
+      at += 7000;
+      return new Response(null, { status, headers:{Date:new Date(serverTime).toUTCString(), ...extra} });
+    };
+    await assert.rejects(checkRelease({ currentVersion:'0.2.228', fetcher, now, clock:() => at }), {
+      code:status === 503 ? 'network' : 'rate-limit', retryAt:now + 7000 + delay,
+    });
+  }
+});
+
 test('invalid or oversized JSON is rejected, including streamed data without a length header', async () => {
   let cancelled = false, pulled = 0;
   const overflow = new ReadableStream({

@@ -1,6 +1,6 @@
 {
   "name": "breakthroughthemirrors",
-  "version": "0.2.237",
+  "version": "0.2.238",
   "private": true,
   "main": "electron/entry.cjs",
   "description": "破镜：雨课堂本地客户端",

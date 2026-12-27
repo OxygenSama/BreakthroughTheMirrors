@@ -11,7 +11,7 @@ function setup(t,fetcher,options={}){
  const origin='http://127.0.0.1:12345';
  const mainFrame={url:origin+'/',parent:null};
  const webContents={mainFrame,isDestroyed:()=>false,send:(...args)=>events.push(args)};
- const window={webContents,isDestroyed:()=>false};
+ const window=Object.assign(new EventEmitter(),{webContents,isDestroyed:()=>false});
  const ipcMain={handle:(name,fn)=>handlers.set(name,fn),removeHandler:name=>handlers.delete(name)};
  const event={sender:webContents,senderFrame:mainFrame};
  const call=(name,...args)=>handlers.get('updates-'+name)(event,...args);
@@ -25,7 +25,7 @@ function setup(t,fetcher,options={}){
   window,origin,directory,vault,currentVersion:'1.0.0',fetcher,startupDelayMs:60000,...options});
  controller.start();
  t.after(()=>{controller.stop();fs.rmSync(directory,{recursive:true,force:true});});
- return {call,handlers,controller,mainFrame,event,directory,monitor,opened,events};
+ return {call,handlers,controller,mainFrame,event,directory,monitor,opened,events,window};
 }
 
 test('manual checks work with scheduling disabled and only open the fixed release on a user action',async t=>{
@@ -52,6 +52,30 @@ test('manual checks work with scheduling disabled and only open the fixed releas
  assert.equal(monitor.listenerCount('resume'),0);
  assert.equal(handlers.size,0);
 });
+test('returning to the window keeps a service retry deadline and releases focus observers on stop',async t=>{
+ let requests=0;
+ const {call,controller,monitor,window}=setup(t,async()=>{
+  requests++;
+  return new Response(null,{status:503,headers:{'retry-after':'7200'}});
+ });
+ assert.equal(window.listenerCount('focus'),1);
+ const before=Date.now();
+ const blocked=await call('check');
+ assert.equal(blocked.error,'network');
+ assert(blocked.retryAt>=before+7200000);
+ for(let i=0;i<20;i++){
+  window.emit('focus');
+  monitor.emit('resume');
+  await call('check');
+ }
+ assert.equal(requests,1);
+ assert.equal(call('status').nextCheckAt,blocked.retryAt);
+ assert.equal((await call('access','x'.repeat(24))).error,'network');
+ controller.stop();
+ assert.equal(window.listenerCount('focus'),0);
+ assert.equal(monitor.listenerCount('resume'),0);
+});
+
 test('window identity, top frame, and exact origin gate the updater even for read access',t=>{
  const {handlers,event,mainFrame}=setup(t,()=>assert.fail('network'));
  for(const fn of handlers.values()){

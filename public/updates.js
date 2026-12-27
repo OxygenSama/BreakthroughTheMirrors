@@ -7,7 +7,7 @@
   access:'无法读取私库，请检查授权', 'rate-limit':'GitHub 暂时限制了检查次数',
   network:'暂时无法连接 GitHub', timeout:'连接 GitHub 超时', redirect:'发布地址发生变化',
   'invalid-version':'当前版本号无法识别', response:'发布数据格式异常', incomplete:'未能核对全部版本',
-  aborted:'已取消检查', storage:'本机无法保存授权', busy:'检查中，请稍后再试',
+  aborted:'更新检查已中断', storage:'本机无法保存授权', busy:'检查中，请稍后再试',
   'invalid-token':'请填写有效的 GitHub 访问令牌',
   asset:'发布的更新包无效', integrity:'更新包校验失败', signature:'无法验证更新包签名',
   runtime:'当前运行环境不支持此更新包，请查看发布页'
@@ -34,7 +34,7 @@
   if(phase==='failed'&&!checking){
    const detail=reason==='storage'?'无法保存更新文件，请检查磁盘空间和写入权限':
     Object.hasOwn(errors,reason)?errors[reason]:'请稍后重试';
-   const retry=reason==='rate-limit'&&retryAt?'，请在 '+time(retryAt)+' 后重试':'';
+   const retry=retryAt?'，请在 '+time(retryAt)+' 后重试':'';
    return {status:version?'安装'+label+' 失败':'安装失败',detail:detail+retry};
   }
   if(phase==='manual'&&!checking&&!error)return {status:'发现新版'+label,

@@ -12,13 +12,13 @@ const release = version => ({
   version, url: RELEASES_URL + '/tag/v' + version, publishedAt: '2026-12-27T13:00:00.000Z',
 });
 
-function fixture(t, { initial, check: implementation, startupDelayMs, currentVersion = '0.2.228' } = {}) {
-  let clock = baseTime, stored = initial, nextTimer = 0, writeError;
+function fixture(t, { initial, check: implementation, prepare, startupDelayMs, currentVersion = '0.2.228' } = {}) {
+  let clock = baseTime, tick = 0, stored = initial, nextTimer = 0, writeError;
   const timers = new Map();
   const events = [], calls = [], managers = [];
   function create(version = currentVersion) {
     const manager = createUpdateManager({
-      currentVersion: version, now: () => clock, startupDelayMs,
+      currentVersion: version, now: () => clock, monotonic: () => tick, prepare, startupDelayMs,
       read: () => structuredClone(stored),
       write: value => {
         if (writeError) throw writeError;
@@ -45,9 +45,10 @@ function fixture(t, { initial, check: implementation, startupDelayMs, currentVer
     get now() { return clock; },
     get stored() { return stored; },
     set writeError(error) { writeError = error; },
-    jump(ms) { clock += ms; },
+    jump(ms) { clock += ms; tick += Math.max(0, ms); },
     async advance(ms) {
       clock += ms;
+      tick += ms;
       for (const [id, timer] of [...timers]) {
         if (timers.has(id) && timer.at <= clock) {
           timers.delete(id);
@@ -110,6 +111,152 @@ test('resume checks once after a long sleep and restarts preserve the successful
   assert.equal(manager.state().lastAttemptAt, f.now);
   assert.equal(manager.state().nextCheckAt, f.now + DAY);
   assert.equal(f.timers.size, 1);
+});
+
+test('correcting the desktop clock preserves elapsed time across resume and restart', async t => {
+  const f = fixture(t);
+  const first = f.create();
+  first.start();
+  await first.checkNow();
+  f.jump(HOUR);
+  f.jump(-7 * DAY);
+  first.resume();
+  assert.equal(first.state().nextCheckAt - f.now, 23 * HOUR);
+  assert.equal(first.state().lastCheckedAt, f.now - HOUR);
+  first.stop();
+  const next = f.create();
+  next.start();
+  next.resume();
+  await f.advance(23 * HOUR - 1);
+  assert.equal(f.calls.length, 1);
+  await f.advance(1);
+  assert.equal(f.calls.length, 2);
+  assert.equal(next.state().nextCheckAt, f.now + DAY);
+  assert.equal(f.timers.size, 1);
+});
+
+test('a clock corrected while offline cannot strand older persisted update schedules', async t => {
+  const future = baseTime + 7 * DAY;
+  for (const {failures, delay} of [{failures: 0, delay: DAY}, {failures: 2, delay: HOUR}]) {
+    const f = fixture(t, { initial: {lastAttemptAt:future, lastCheckedAt:future - (failures ? DAY : 0),
+      dueAt:future + delay, failures} });
+    const manager = f.create();
+    manager.start();
+    assert.equal(manager.state().nextCheckAt, f.now + delay);
+    assert.equal(f.stored.savedAt, f.now);
+    assert.equal(f.stored.lastAttemptAt, f.now);
+    await f.advance(delay);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('invalid times are discarded, a stray local deadline is repaired from the last success', t => {
+  const bad = Number.MAX_SAFE_INTEGER;
+  const f = fixture(t, { initial: {lastCheckedAt:bad, lastAttemptAt:bad, dueAt:bad, retryAt:bad, savedAt:bad} });
+  const first = f.create();
+  first.start();
+  assert.equal(first.state().lastCheckedAt, 0);
+  assert.equal(first.state().retryAt, 0);
+  assert.equal(first.state().nextCheckAt, f.now + 1000);
+  const next = fixture(t, { initial: {lastCheckedAt:baseTime - HOUR, dueAt:baseTime + 120 * DAY} }).create();
+  next.start();
+  assert.equal(next.state().nextCheckAt, baseTime + 23 * HOUR);
+});
+
+test('server waits may exceed one day and survive clock changes, restarts and repeated manual clicks', async t => {
+  const f = fixture(t, { check: (options, count) => {
+    if (count === 1) throw Object.assign(Error('maintenance'), {code:'network', retryAt:options.clock() + 2 * DAY});
+    return null;
+  } });
+  const manager = f.create();
+  manager.start();
+  await manager.checkNow();
+  f.jump(3 * HOUR);
+  f.jump(-4 * DAY);
+  const blocked = await manager.checkNow();
+  assert.equal(blocked.retryAt, f.now + 45 * HOUR);
+  assert.equal(blocked.nextCheckAt, blocked.retryAt);
+  manager.stop();
+  const next = f.create();
+  next.start();
+  for (let i = 0; i < 10; i++) {
+    next.resume();
+    await next.installNow();
+  }
+  assert.equal(f.calls.length, 1);
+  await f.advance(45 * HOUR);
+  assert.equal(f.calls.length, 2);
+  assert.equal(next.state().retryAt, 0);
+  assert.equal(next.state().nextCheckAt, f.now + DAY);
+});
+
+for (const stage of ['checking', 'downloading']) {
+  test('an interruption while ' + stage + ' is counted once across repeated restarts', async t => {
+    const pending = Promise.withResolvers();
+    const f = fixture(t, {
+      check: (_options, count) => count === 1 && stage === 'checking' ? pending.promise : release('0.2.229'),
+      prepare: () => pending.promise,
+    });
+    const first = f.create();
+    first.start();
+    await f.advance(1000);
+    assert.equal(f.stored.inProgress, true);
+    assert.equal(!!f.stored.available, stage === 'downloading');
+    first.stop();
+    f.jump(10000);
+    const second = f.create();
+    second.start();
+    assert.equal(second.state().nextCheckAt, f.now + 15 * MINUTE - 10000);
+    assert.equal(second.state().error, 'aborted');
+    assert.equal(f.stored.inProgress, false);
+    assert.equal(f.stored.failures, 1);
+    second.stop();
+    pending.resolve(null);
+    const third = f.create();
+    third.start();
+    assert.equal(f.stored.failures, 1);
+    assert.equal(f.events.filter(event => event.notify).length, 0);
+    await f.advance(15 * MINUTE - 10001);
+    assert.equal(f.calls.length, 1);
+    await f.advance(1);
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.stored.failures, 0);
+    assert.equal(f.events.filter(event => event.notify).length, 1);
+    assert.equal(third.state().nextCheckAt, f.now + DAY);
+  });
+}
+
+test('intentional disable during preparation remains disabled without recording an interruption', async t => {
+  const deferred = Promise.withResolvers();
+  const f = fixture(t, { check: () => release('0.2.229'), prepare: () => deferred.promise });
+  const first = f.create();
+  first.start();
+  await f.advance(1000);
+  first.setEnabled(false);
+  first.stop();
+  const next = f.create();
+  next.start();
+  deferred.resolve();
+  await f.advance(24 * HOUR);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.stored.failures, 0);
+  assert.equal(next.state().error, '');
+  assert.equal(next.state().enabled, false);
+  assert.equal(next.state().available.version, '0.2.229');
+});
+
+test('explicit installation joins a pending manual check with scheduling off', async t => {
+  const result = Promise.withResolvers(), installs = [];
+  const f = fixture(t, { initial: {enabled:false}, check: () => result.promise,
+    prepare: options => installs.push([options.explicit, options.enabled]) });
+  const manager = f.create();
+  manager.start();
+  const checking = manager.checkNow(), installing = manager.installNow();
+  result.resolve(release('0.2.229'));
+  await Promise.all([checking, installing]);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(installs, [[true, false]]);
+  assert.equal(f.timers.size, 0);
 });
 
 test('failures back off by 15 minutes, one hour, four hours and then a day until a success resets it', async t => {
