@@ -351,7 +351,7 @@
 #homework-plan-dialog > .dialog-actions:not(:has(> button:not([hidden]))) { display: none; }
 #homework-plan-dialog > .dialog-actions > button { min-height: 38px; padding-inline: 12px; font-size: 14px; }
 #homework-plan-cancel,
-#homework-plan-dialog > .dialog-actions:not(:has(> #homework-plan-cancel:not([hidden]))) > #homework-plan-manual { margin-inline-end: auto; }
+#homework-plan-dialog > .dialog-actions:not(:has(> #homework-plan-cancel:not([hidden]))) > #homework-plan-manual:has(~ button:not([hidden])) { margin-inline-end: auto; }
 @container homework-paper (width < 440px) {
   .homework-preview-options[data-columns="4"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

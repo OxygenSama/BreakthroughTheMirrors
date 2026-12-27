@@ -375,9 +375,12 @@ test('failure of an explicitly opened exam does not schedule a retry or model ca
  assert.equal(failed.status,'error');
  assert.equal(failed.failureStage,'manual');
  assert.equal(failed.startRequestSent,true);
+ assert.equal(failed.startUnconfirmed,true);
  assert.equal(failed.canRetry,false);
  assert.equal(failed.retryAt,undefined);
  await assert.rejects(runner.retry(item.id),/不可重试/);
+ assert.equal((await runner.requestStart(item,{useAI:false,interactive:true})).startUnconfirmed,true);
+ assert.equal((await runner.generate(item)).startUnconfirmed,true);
  state.now+=90_000;
  await runner.pump();
  assert.deepEqual(state.writes.map(write=>write.kind),['login','start']);

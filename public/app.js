@@ -1528,7 +1528,7 @@ function homeworkStageTime(since){
 function homeworkCardState(item,job){
  if(item.completed||item.status==='submitted'||job?.status==='submitted')return ['success','成功'];
  if(job?.submissionIssue==='uncertain')return ['answering','作答中'];
- if(job?.status==='error'||job?.reviewError||job?.status==='platform'&&job.submissionIssue)return ['error','失败'];
+ if(job?.status==='error'||job?.reviewError||job?.status==='platform'&&(job.submissionIssue||job.startUnconfirmed))return ['error','失败'];
  if(job?.status==='saved'&&job.savedVerified&&job.submissionIssue!=='deadline'||homeworkReferenceReady(item,job))return ['success','成功'];
  if(item.status==='in-progress'||job?.appStarted||['waiting','external','active'].includes(job?.status))return ['answering','作答中'];
  return homeworkNotOpen(item)||item.expired?['not-started','未开始']:['published','进行中'];
@@ -1556,9 +1556,9 @@ function homeworkStageMarkup(item,job){
  const stage={checking:'检查作业中',starting:'开始答题中',queued:'等待处理',preparing:'读取题目中',answering:'模型生成答案中',saving:'保存核对中',submitting:'提交中'};
  const working=job?.reviewPending?'生成解析中':homeworkProgressStates.has(job?.status)?activity[job.activityStage]||stage[job.status]:'';
  if(working)return '<span class="homework-current-stage ai-breathing">'+working+'…</span>';
- const text=job?.submissionIssue==='uncertain'?'交卷待核对':job?.status==='error'||job?.reviewError||job?.status==='platform'&&job.submissionIssue?job.reviewError||job.message:
+ const text=job?.startUnconfirmed?'开卷待核对':job?.submissionIssue==='uncertain'?'交卷待核对':job?.status==='error'||job?.reviewError||job?.status==='platform'&&job.submissionIssue?job.reviewError||job.message:
   item.completed||job?.status==='submitted'?(item.statusLabel==='待批阅'?'已交卷，待批阅':'已交卷'):job?.status==='saved'&&job.submissionIssue==='deadline'?'已保存，请手动交卷':
-  job?.status==='saved'&&job.savedVerified?'仅保存，已核对':job?.status==='external'?'其他端作答':
+  job?.status==='saved'&&job.savedVerified?'仅保存，已核对':job?.status==='external'?(job.startRequestSent?'等待接管':'其他端作答'):
   job?.status==='cancelled'?'已取消':job?.interactive&&job.hasAnswers?'答案已生成':job?.interactive&&job.appStarted?'手动作答中':homeworkReferenceReady(item,job)?'参考答案已生成':
   homeworkNotOpen(item)?'尚未开放':item.expired?'已截止':item.status==='in-progress'?'手动作答中':'';
  return text?'<span class="homework-current-stage" title="'+esc(text)+'">'+esc(text)+'</span>':'';
@@ -1708,7 +1708,7 @@ async function openHomework(item,{historical=false}={}){
   const owner=state.profile?.id;
   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(50000)]);
   const job=homeworkJobFor(item);
-  const manual=!historical&&!item.completed&&![item.status,homeworkPreview?.status,job?.status].includes('submitted')&&!job?.appStarted&&job?.submissionIssue!=='uncertain';
+  const manual=!historical&&!item.completed&&![item.status,homeworkPreview?.status,job?.status].includes('submitted')&&!job?.appStarted&&!job?.startUnconfirmed&&job?.submissionIssue!=='uncertain';
   const target=manual?await api('/homework/manual',{id:item.id,owner},{signal}):
    await api('/homework/target?id='+encodeURIComponent(item.id)+(historical?'&history=1':''),undefined,{signal});
   if(homeworkOpening!==request||owner!==state.profile?.id||$('#homework-page').classList.contains('hidden'))return;
@@ -1832,6 +1832,7 @@ function homeworkPrimaryAction(item,job,{historical=false,previewStatus}={}){
  if(historical||item.expired||item.completed||item.canOpen===false||homeworkNotOpen(item)||
    [item.status,job?.status,previewStatus].includes('submitted')||job?.reviewPending||job?.submissionIssue==='uncertain'||
    canTakeOver(item,job,previewStatus)||homeworkProgressStates.has(job?.status))return null;
+ if(job?.startUnconfirmed)return job.canRetry?{route:'retry',label:'刷新状态'}:null;
  if(job?.canRetry&&job.failureStage!=='submit')return {route:'retry',label:job.failureStage==='save'?'重试保存':'重试生成'};
  if(job?.savedVerified||job?.status==='waiting'||job?.status==='platform'||job?.appStarted&&!job.interactive||
    !job?.referenceOnly&&job?.status==='ready')return null;
@@ -1840,6 +1841,7 @@ function homeworkPrimaryAction(item,job,{historical=false,previewStatus}={}){
 function homeworkManualAction(item,job,{historical=false,previewStatus}={}){
  if(homeworkNotOpen(item)||item.canOpen===false||item.expired&&!historical)return null;
  if(historical||item.completed||[item.status,job?.status,previewStatus].includes('submitted'))return '查看原作业';
+ if(job?.startUnconfirmed)return '在雨课堂核对';
  if(job?.submissionIssue==='uncertain'||job?.appStarted)return '查看答题页面';
  return [item.status,previewStatus].includes('in-progress')||job?.status==='external'?'继续手动答题':'开始手动答题';
 }
@@ -1879,19 +1881,21 @@ function updatePaperButtons(item,job,preview,actions){
  const placeholder=$('#homework-placeholder'),opening=homeworkOpening?.id===item.id;
  const confirming=!!confirmPaper;
  const canStop=!finished&&cancellableHomeworkStates.has(job?.status)&&job?.status!=='active';
- const showOfficial=!!manual&&(finished||job?.submissionIssue==='uncertain'||preview?.failed||job?.submissionIssue==='session'||
+ const showOfficial=!!manual&&(finished||job?.startUnconfirmed||job?.submissionIssue==='uncertain'||preview?.failed||job?.submissionIssue==='session'||
   job?.status==='error'&&!job?.canRetry&&!job?.interactive);
- const canBegin=!unavailable&&!resume&&!busy&&!job?.appStarted&&!!manual&&!preview?.questions?.length&&!preview?.failed;
+ const canBegin=!unavailable&&!resume&&!busy&&!job?.appStarted&&!job?.startUnconfirmed&&!!manual&&!preview?.questions?.length&&!preview?.failed;
  placeholder.setAttribute('aria-disabled',String(!canBegin));
  placeholder.tabIndex=canBegin?0:-1;
  placeholder.title=canBegin?'开始手动答题':'';
- placeholder.textContent=preview?.loading?'正在读取题目…':finished?'暂无可查看的题目':confirmStart?.action==='begin'?'开始手动答题':'未开始作答';
+ placeholder.textContent=preview?.loading?'正在读取题目…':finished?'暂无可查看的题目':
+  resume||job?.appStarted?'暂不可预览':job?.startUnconfirmed?'未确认是否开卷':
+  confirmStart?.action==='begin'?'开始手动答题':'未开始作答';
  adopt.hidden=!resume||confirming;adopt.disabled=busy;
- generate.hidden=finished||confirming;
+ generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary;
  generate.disabled=busy||!primary||unavailable||resume;
  generate.textContent=confirmStart?.action==='generate'?'开始并生成':primary?.label||'生成答案';
- generate.title=generate.disabled?'':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
- send.hidden=finished;send.disabled=!submit;
+ generate.title=generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
+ send.hidden=finished||!!job?.startUnconfirmed;send.disabled=!submit;
  send.textContent=confirming?'确认提交':'提交试卷';
  cancel.hidden=!canStop&&!confirming&&!confirmStart;
  cancel.textContent=confirming||confirmStart?'取消':job?.status==='waiting'?'取消定时交卷':'停止处理';
@@ -1914,6 +1918,7 @@ function updatePaperMessage(item,job,preview,actions){
  else if(stage||job?.status==='waiting')markup=homeworkStageMarkup(item,job);
  else if(planRequestAt)markup='<span class="ai-breathing">'+esc(planActionLabel)+'…</span>';
  else if(preview?.failed)markup=esc(preview.message);
+ else if(job?.startUnconfirmed)markup=preview?.questions?.length?'开卷待核对':'';
  else if(job?.status==='error'||job?.submissionIssue)markup=homeworkStageMarkup(item,job);
  else if(actions.completed&&!preview?.questions?.length&&Number.isFinite(item.score))markup='得分 '+esc(item.score);
  if(result.dataset.value!==markup){
@@ -2045,6 +2050,7 @@ async function runPaperAction(action,entries,options={}){
  const item=planItem,owner=state.profile?.id,revision=planRevision;
  if(!item||planBusy||planCancelling||homeworkOpening||planHistorical)return;
  const job=homeworkJobFor(item);
+ if(job?.startUnconfirmed&&['begin','generate','submit'].includes(action))return;
  const unlock=action==='adopt'&&options.overwrite===true;
  if(unlock){
   if(!job?.adoptedAnswerCount||job.overwriteAnswers||!job.paperRevision||options.revision!==job.paperRevision)return;
@@ -2063,7 +2069,7 @@ async function runPaperAction(action,entries,options={}){
  confirmStart=null;
  planBusy=true;planRequestError='';planRequestAt=Date.now();
  planGenerating=action==='generate';
- planActionLabel=({adopt:'正在接管答题',begin:'正在开始作答',generate:'模型生成答案中',retry:'正在重试',submit:'正在提交试卷'})[action];
+ planActionLabel=({adopt:'正在接管答题',begin:'正在开始作答',generate:'模型生成答案中',retry:job?.startUnconfirmed?'正在核对开卷状态':'正在重试',submit:'正在提交试卷'})[action];
  showHomeworkJob();
  try{
   const input={id:item.id,owner};

@@ -65,6 +65,12 @@ test('preview and external start states keep automatic actions separate',()=>{
  assert.equal(ui.canTakeOver({...item,status:'in-progress'},{submissionIssue:'uncertain'}),false);
  assert.equal(ui.canTakeOver({...item,status:'in-progress'},{status:'waiting'}),false);
  assert.equal(ui.homeworkManualAction(item,null),'开始手动答题');
+ const missing={status:'error',startUnconfirmed:true,canRetry:true};
+ assert.equal(ui.homeworkPrimaryAction(item,missing).label,'刷新状态');
+ assert.equal(ui.homeworkPrimaryAction(item,missing).route,'retry');
+ assert.equal(ui.homeworkManualAction(item,missing),'在雨课堂核对');
+ assert.equal(ui.homeworkPrimaryAction(item,{...missing,status:'platform',canRetry:false}),null);
+ assert.equal(ui.homeworkPrimaryAction(item,missing,{previewStatus:'in-progress'}),null);
  assert.equal(ui.homeworkPrimaryAction(item,null,{previewStatus:'in-progress'}),null);
  assert.equal(ui.homeworkPrimaryAction(item,{status:'external',canRetry:true}),null);
  assert.equal(ui.homeworkManualAction(item,{status:'external'}),'继续手动答题');
