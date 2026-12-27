@@ -22,12 +22,12 @@
   },
   "author": "破镜",
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "3.5.2",
     "fflate": "^0.8.3",
     "katex": "^0.19.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
-    "ws": "8.22.0"
+    "ws": "8.23.4"
   },
   "productName": "破镜"
 }
