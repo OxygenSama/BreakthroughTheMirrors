@@ -424,7 +424,7 @@ details > summary::-webkit-details-marker { display: none; }
 }
 .sidebar > :is(#sidebar-toggle,#primary-navigation,.sidebar-tools) { flex: none; }
 .rail-collapsed { --app-rail-width: 64px; }
-#primary-navigation { display: grid; gap: 4px; position: relative; }
+#primary-navigation { --nav-gap: 4px; display: grid; gap: var(--nav-gap); position: relative; }
 #sidebar-toggle, .sidebar .nav, .sidebar-tool {
   position: relative; display: grid; grid-template-columns: 43px minmax(0,1fr); align-items: center;
   width: 100%; min-height: var(--control-height); border-radius: var(--radius); text-align: start; font-size: 1rem;
@@ -448,8 +448,8 @@ details > summary::-webkit-details-marker { display: none; }
 .sidebar :is(.nav:not(.active),#sidebar-toggle,.sidebar-tool):hover { background: var(--control-hover); }
 .sidebar .nav.active { background: var(--active-control); color: var(--ink); }
 #sidebar-indicator {
-  --indicator-top: 10px;
   --indicator-height: 22px;
+  --indicator-top: calc(var(--nav-index,0) * (var(--control-height) + var(--nav-gap)) + (var(--control-height) - var(--indicator-height)) / 2);
   position: absolute; inset: var(--indicator-top) auto calc(100% - var(--indicator-top) - var(--indicator-height)) 0;
   width: 3px; z-index: 1;
   border-radius: 999px; background: var(--accent);
@@ -580,11 +580,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
 :root.theme-color-changing { --motion-feedback: 0ms; }
 @media (max-width:1000px) { :root { --app-rail-width: 154px; } :root.rail-collapsed { --app-rail-width: 64px; } }
 @media (max-width:660px) {
-  :root { --app-rail-width: max(112px,7rem); }
+  :root { --app-rail-width: max(120px,7.5rem); }
   :root.rail-collapsed { --app-rail-width: 54px; }
   .sidebar { padding-inline: 5px; }
   #sidebar-toggle, .sidebar .nav, .sidebar-tool { grid-template-columns: 34px minmax(0,1fr); }
   .sidebar-tool-label { margin-inline-end: 2px; }
+}
+@media (max-height: 390px) {
+  .sidebar { --control-height: 34px; gap: 4px; padding-block: 6px; }
+  #sidebar-toggle { margin-block-end: 2px; }
 }
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after, dialog::backdrop { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; scroll-behavior: auto !important; }

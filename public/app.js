@@ -115,7 +115,7 @@ function updateSidebar(pageName) {
  const nav=$('#primary-navigation').getBoundingClientRect();
  const height=Number.parseFloat(getComputedStyle(indicator).getPropertyValue('--indicator-height'));
  const targetTop=target.top-nav.top+(target.height-height)/2;
- indicator.style.setProperty('--indicator-top',targetTop+'px');
+ indicator.style.setProperty('--nav-index',index);
  if(index!==selectedNavigationIndex){
   indicator.getAnimations().forEach(animation=>animation.cancel());
   if(!reducedMotion()&&current.height){
@@ -2925,7 +2925,6 @@ function renderChat({restartWelcome=false}={}){const thread=chatState.threads.fi
  renderChatThreads();
  const send=$('#chat-send');send.type=chatState.busy?'button':'submit';send.disabled=chatState.loading||chatState.loadError;
  send.setAttribute('aria-label',chatState.busy?'停止生成':'发送问题');
- send.innerHTML=chatState.busy?'<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
  $('#chat-input').readOnly=chatState.loading||chatState.loadError;
  $('#chat-model').disabled=chatState.busy;
  $('#chat-attach').disabled=chatState.busy||!!chatAttaching||chatState.loading||chatState.loadError;
@@ -3002,7 +3001,7 @@ async function copyChatImage(url){let data;if(/^data:image\/svg\+xml;base64,/.te
 $('#chat-messages').addEventListener('contextmenu',e=>{const body=e.target.closest('.chat-message-body');if(!body)return;e.preventDefault();e.stopPropagation();const image=e.target.closest('.chat-image img');if(image){showChatMenu(e,[{label:'复制图片',run:()=>copyChatImage(image.getAttribute('src'))}]);return;}const selection=window.getSelection(),index=Number(body.closest('[data-chat-index]')?.dataset.chatIndex),message=chatState.threads.find(t=>t.id===chatState.active)?.messages[index],text=selection?.toString()||message?.content||body.innerText;if(!text.trim())return;showChatMenu(e,[{label:selection?.toString()?'复制所选文字':'复制文字',run:async()=>{if(window.pojingDesktop?.copyChatText)await window.pojingDesktop.copyChatText(text);else await navigator.clipboard.writeText(text);toast('文字已复制');}}]);});
 function renderChatDraft(){
  const box=$('#chat-attachments');
- box.innerHTML=chatDraft.map((a,i)=>'<div class="chat-draft">'+(a.kind==='image'?'<img src="'+esc(a.data)+'" alt="'+esc(a.name)+'">':'<span class="chat-file-symbol">▤</span>')+'<span>'+esc(a.name)+'</span><button type="button" data-remove-attachment="'+i+'" aria-label="移除附件">×</button></div>').join('');
+ box.innerHTML=chatDraft.map((a,i)=>'<div class="chat-draft" title="'+esc(a.name)+'">'+(a.kind==='image'?'<img src="'+esc(a.data)+'" alt="'+esc(a.name)+'">':'<span class="chat-file-symbol">▤</span>')+'<span class="chat-draft-name">'+esc(a.name)+'</span><button type="button" data-remove-attachment="'+i+'" aria-label="移除附件">×</button></div>').join('');
  box.querySelectorAll('[data-remove-attachment]').forEach(button=>button.onclick=()=>{
   chatDraft.splice(Number(button.dataset.removeAttachment),1);
   rememberChatDraft();

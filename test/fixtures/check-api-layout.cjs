@@ -8,7 +8,7 @@ app.disableHardwareAcceleration();
 app.whenReady().then(async()=>{
  const local=createServer({port:0});
  const origin=await local.start();
- const win=new BrowserWindow({show:false,width:1196,height:820,webPreferences:{backgroundThrottling:false}});
+ const win=new BrowserWindow({show:false,frame:false,width:1196,height:820,webPreferences:{backgroundThrottling:false}});
  const view=win.webContents;
  view.session.webRequest.onBeforeRequest((details,reply)=>reply({cancel:new URL(details.url).origin!==origin}));
  await win.loadURL(origin);
@@ -61,6 +61,64 @@ app.whenReady().then(async()=>{
   await closeChatMenu(true);
   const weights=['body','.api-field > span','.api-card h2','#chat-input'].map(s=>Number(getComputedStyle(document.querySelector(s)).fontWeight));
   return {checks:result,fields:{disabled,enabled},fonts:{ui,title,chat,picker,headings,nav:family('#advanced'),weights}};
+ })()`);
+ async function resize(width,height){
+  win.setContentSize(width,height);
+  for(let attempt=0;attempt<8;attempt++){
+   const [w,h]=await view.executeJavaScript('[innerWidth,innerHeight]');
+   if(Math.abs(w-width)<=2&&Math.abs(h-height)<=2)return;
+   await view.capturePage({x:0,y:0,width:1,height:1},{stayHidden:true,stayAwake:true});
+  }
+  throw Error('Window did not resize to '+width+' x '+height);
+ }
+ await resize(522,330);
+ checks.composer=await view.executeJavaScript(`(async()=>{
+  const send=document.querySelector('#chat-send');
+  const button=()=>({
+   type:send.type,label:send.getAttribute('aria-label'),
+   arrow:!!send.querySelector('path')?.getBoundingClientRect().width,
+   stop:!!send.querySelector('rect')?.getBoundingClientRect().width
+  });
+  const initial=button();
+  chatState.busy=true;
+  renderChat();
+  const busy=button();
+  chatState.busy=false;
+  renderChat();
+  const name='文档 & '+ 'x'.repeat(105)+'.txt',model='课程连接 · '+ 'long-model-'.repeat(9);
+  syncChatModels({connections:[{id:'model-id',name:model}],activeId:'model-id'});
+  const input=document.querySelector('#chat-input');
+  input.value=('示例信息'+String.fromCharCode(10)).repeat(12);
+  input.dispatchEvent(new Event('input'));
+  chatDraft.push({name,kind:'text'},...Array(4).fill({name:'资料.txt',kind:'text'}));
+  renderChatDraft();
+  await document.fonts.ready;
+  document.getAnimations().forEach(a=>{if(a.effect?.getTiming().iterations<Infinity)a.finish()});
+  const stage=document.querySelector('.chat-stage'),box=document.querySelector('#chat-attachments');
+  const composer=document.querySelector('#chat-form').getBoundingClientRect();
+  const trigger=document.querySelector('#chat-model + button');
+  const remove=box.querySelector('button'),first=remove.closest('.chat-draft');
+  const fits=el=>{
+   const r=el.getBoundingClientRect();
+   return r.width>0&&r.height>0&&r.left>=composer.left&&r.right<=Math.min(composer.right,innerWidth)+1&&
+    r.top>=composer.top&&r.bottom<=Math.min(composer.bottom,innerHeight)+1;
+  };
+  const nav=document.querySelector('#primary-navigation .active').getBoundingClientRect();
+  const bar=document.querySelector('#sidebar-indicator').getBoundingClientRect();
+  const summary={initial,busy,idle:button(),width:innerWidth,height:innerHeight,
+   accessible:[trigger,send,remove].every(fits),attachmentOverflow:box.scrollWidth-box.clientWidth,
+   fullName:first.title===name,fullModel:trigger.title===model,room:stage.clientHeight,
+   offset:Math.abs(bar.top+bar.height/2-nav.top-nav.height/2),
+   navigation:Array.from(document.querySelectorAll('#primary-navigation .nav-label')).every(el=>el.scrollWidth<=el.clientWidth+1)};
+  remove.click();
+  return {...summary,removed:chatDraft.length===4&&!chatDraft.some(item=>item.name===name)};
+ })()`);
+ await resize(480,250);
+ checks.compact=await view.executeJavaScript(`(()=>{
+  const rect=s=>document.querySelector(s).getBoundingClientRect();
+  const input=rect('#chat-input'),files=rect('#chat-attachments'),send=rect('#chat-send');
+  return {room:rect('.chat-stage').height,sideBySide:files.left>=input.right-1&&files.top<input.bottom,
+   visible:send.bottom<=innerHeight&&send.right<=innerWidth};
  })()`);
  fs.writeFileSync(path.join(app.getPath('userData'),'layout.json'),JSON.stringify(checks));
  win.destroy();

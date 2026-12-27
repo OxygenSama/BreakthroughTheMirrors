@@ -52,3 +52,27 @@ test('the model field and other API fields dim once together, retaining the inpu
  assert.equal(enabled.plain,1);
  assert.match(disabled.placeholder,/模型/);
 });
+
+test('the chat send arrow is visible before login and switches to a stop icon only while busy',windows,()=>{
+ const {initial,busy,idle}=snapshot.composer;
+ assert.deepEqual(initial,{type:'submit',label:'发送问题',arrow:true,stop:false});
+ assert.deepEqual(busy,{type:'button',label:'停止生成',arrow:false,stop:true});
+ assert.deepEqual(idle,initial);
+});
+
+test('short high-DPI windows keep long model names and attachments inside the chat composer',windows,()=>{
+ const c=snapshot.composer;
+ assert.ok(Math.abs(c.width-522)<=2&&Math.abs(c.height-330)<=2);
+ assert.ok(c.navigation);
+ assert.ok(c.offset<=1);
+ assert.ok(c.accessible);
+ assert.equal(c.attachmentOverflow,0);
+ assert.ok(c.fullModel&&c.fullName);
+ assert.ok(c.room>=50);
+ assert.ok(c.removed);
+});
+
+test('the composer leaves room for messages even on a very short work area',windows,()=>{
+ const {room,sideBySide,visible}=snapshot.compact;
+ assert.ok(room>=50&&sideBySide&&visible);
+});
