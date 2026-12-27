@@ -119,6 +119,155 @@ test('a trusted assignment deadline is used when the platform reports no separat
  const f=setup(t,{submit:'on',seconds:null});f.item.deadline=f.clock+700000;
  await f.run();assert.equal(f.job.submitAt,f.item.deadline-150000);
 });
+test('the runner schedules against the earlier limit and preserves the independent exam timer',async t=>{
+ for(const source of ['calendar','cover','before-write']){
+  const f=setup(t,{seconds:720,submit:'on'}),start=f.clock,deadline=start+181000;
+  const cover={deadline:deadline/1000};
+  if(source==='calendar')f.item.deadline=deadline;
+  else if(source==='cover'){
+   const prepare=f.exam.prepare;
+   f.exam.prepare=async()=>({...await prepare.call(f.exam),cover});
+  }else{
+   const save=f.exam.saveAnswers;
+   f.exam.saveAnswers=async results=>{f.exam.beforeWrite({cover});return save.call(f.exam,results);};
+  }
+  await f.run();
+  assert.equal(f.job.end,start+720000);
+  assert.equal(f.job.deadline,deadline);
+  assert.equal(f.job.submitAt,deadline-150000);
+  f.clock=f.job.submitAt-1;await f.runner.pump();
+  assert(!f.submitted);
+  f.clock++;await Promise.all([f.runner.pump(),f.runner.pump()]);
+  assert.equal(f.calls.filter(x=>x==='submit').length,1);
+ }
+});
+test('a late model submits after verified saving only while the earlier deadline is still open',async t=>{
+ for(const remaining of [160000,18000,9000]){
+  const f=setup(t,{submit:'on'});f.item.deadline=f.clock+remaining;
+  await f.run();
+  assert.equal(f.calls.includes('save'),remaining>13000);
+  assert.equal(f.calls.includes('submit'),remaining>22000);
+  if(f.submitted)assert.deepEqual(f.calls.slice(-2),['save','submit']);
+  assert.equal(f.job.retryAt,undefined);
+ }
+});
+test('a faster running clock advances an existing deadline draw without more probes or redraws',async t=>{
+ let draws=0;
+ const f=setup(t,{submit:'on',random:()=>{draws++;return .4;}});
+ await f.run();
+ const first=f.job.submitAt;
+ f.clock=first-299000;
+ f.exam.timing=async()=>({has_limit:true,time_left:320});
+ await f.runner.pump();
+ assert.equal(f.job.submitAt,f.clock+176000);
+ assert.equal(f.job.end,f.clock+320000);
+ f.observe([{...f.item,deadline:f.clock+180000}]);
+ const earlier=f.clock+36000;
+ assert.equal(f.job.submitAt,earlier);
+ f.observe([{...f.item,deadline:f.clock+900000}]);
+ assert.equal(f.job.submitAt,earlier);
+ assert.equal(draws,1);
+ f.clock=earlier;await f.runner.pump();
+ assert.equal(f.job.status,'submitted');
+});
+test('a deadline learned only on save can still move earlier without redrawing the lead',async t=>{
+ let draws=0;
+ const f=setup(t,{submit:'on',seconds:null,random:()=>{draws++;return .5;}});
+ const cutoff=f.clock+700000,save=f.exam.saveAnswers;
+ f.exam.saveAnswers=async results=>{
+  f.exam.beforeWrite({cover:{deadline:cutoff}});
+  return save.call(f.exam,results);
+ };
+ await f.run();
+ assert.equal(f.job.submitAt,cutoff-150000);
+ f.observe([{...f.item,deadline:cutoff-300000}]);
+ assert.equal(f.job.submitAt,cutoff-450000);
+ assert.equal(draws,1);
+});
+test('a later classroom alias shortens the waiting timer but not another course or a cancelled job',async t=>{
+ const f=setup(t,{submit:'on'});
+ f.item.resourceId='96';await f.run();
+ const first=f.job.submitAt;
+ const alias={...f.item,id:'42:exam:96',examId:'96',deadline:f.clock+110000};
+ f.observe([{...alias,courseId:'44',id:'44:exam:96'}]);
+ assert.equal(f.job.submitAt,first);
+ f.observe([alias]);assert.equal(f.job.submitAt,f.clock);
+ f.runner.cancel(f.item.id);
+ await f.runner.pump();assert.equal(f.job.status,'cancelled');assert(!f.submitted);
+});
+test('shortening the deadline never turns a two-minute hold into immediate submission',async t=>{
+ for(const expired of [false,true]){
+  const f=setup(t);await f.run();
+  const due=f.job.submitAt;
+  f.observe([{...f.item,deadline:due,expired}]);
+  assert.equal(f.job.status,expired?'platform':'saved');
+  assert.equal(f.job.savedVerified,true);assert.equal(f.job.submissionIssue,'deadline');
+  assert.equal(f.job.submitAt,undefined);
+  f.clock=due;await f.runner.pump();
+  assert(!f.submitted);
+ }
+});
+test('deadline changes before the final write prevent both a new answer and a late submit',async t=>{
+ for(const method of ['saveAnswers','submitSaved']){
+  const f=setup(t,{submit:'immediate'});
+  f.exam[method]=async function(){
+   this.beforeWrite({cover:{deadline:f.clock/1000}});
+   f.calls.push('sent-after-expiry');
+  };
+  await f.run();await f.runner.pump();
+  assert(!f.calls.includes('sent-after-expiry'));assert(!f.submitted);
+  assert.equal(f.job.submitAt,undefined);assert.equal(f.job.retryAt,undefined);
+  if(method==='submitSaved')assert.equal(f.job.submissionIssue,'deadline');
+ }
+});
+test('a save retry requires the currently visible paper revision and preserves the original answers',async t=>{
+ const f=setup(t,{failedSave:true});
+ await f.run();const revision=f.job.paperRevision,retryAt=f.job.retryAt;
+ assert.ok(revision);assert.equal(f.job.failureStage,'save');
+ for(const stale of [undefined,'stale']){
+  await assert.rejects(f.runner.retry(f.item.id,{revision:stale}),/试卷已变化/);
+  assert.equal(f.job.retryAt,retryAt);assert.equal(f.calls.filter(x=>x==='save').length,1);
+ }
+ await f.runner.retry(f.item.id,{revision});
+ assert.notEqual(f.job.paperRevision,revision);
+ assert.equal(f.job.status,'waiting');assert.equal(f.calls.filter(x=>x==='generate').length,1);
+ assert.equal(f.calls.filter(x=>x==='save').length,2);
+});
+test('saving again never reuses answers after a change to a question with the same ID',async t=>{
+ for(const [changed,automatic] of [
+  [q=>q.body='another question',true],
+  [q=>q.options[0].content='changed option',false],
+  [q=>q.groupHtml='new reading passage',true],
+  [q=>q.raw.audio='https://mock.yuketang.cn/new.mp3',false]
+ ]){
+  const f=setup(t,{failedSave:true,submit:'immediate'});
+  await f.run();
+  const prepare=f.exam.prepare;
+  f.exam.prepare=async()=>{
+   const paper=structuredClone(await prepare.call(f.exam));
+   changed(paper.questions[0]);
+   return paper;
+  };
+  if(automatic){f.clock=f.job.retryAt;await f.runner.pump();}
+  else await f.runner.retry(f.item.id,{revision:f.job.paperRevision});
+  assert.equal(f.job.status,'error');assert.match(f.job.message,/试卷内容已变化/);
+  assert.equal(f.job.canRetry,false);assert.equal(f.job.canResume,true);assert.equal(f.job.hasAnswers,false);
+  assert.equal(f.job.paperRevision,undefined);assert(!f.job.submitAt);assert(!f.job.retryAt);
+  f.clock+=20000;await f.runner.pump();
+  assert.equal(f.calls.filter(s=>s==='generate').length,1);
+  assert.equal(f.calls.filter(s=>s==='save').length,1);assert(!f.submitted);
+ }
+});
+test('an expired timing probe cancels the wait without a write',async t=>{
+ for(const value of [0,-1,null,'invalid']){
+  const f=setup(t,{submit:'on'});await f.run();
+  f.clock=f.job.submitAt-50000;
+  f.exam.timing=async()=>({has_limit:true,time_left:value});
+  await f.runner.pump();
+  assert.equal(f.job.submissionIssue,'deadline');assert.equal(f.job.submitAt,undefined);
+  assert(!f.submitted);
+ }
+});
 test('late receipt, cover changes and manual starts cannot turn into automatic answers',async t=>{
  const f=setup(t,{listening:true});f.item.status='in-progress';await f.run();assert.equal(f.job.status,'external');assert.deepEqual(f.calls,[]);
  const g=setup(t,{listening:true,external:1});await g.run();assert.equal(g.job.status,'external');assert.deepEqual(g.calls,['cover']);

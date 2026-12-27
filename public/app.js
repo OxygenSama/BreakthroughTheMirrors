@@ -1503,7 +1503,7 @@ function homeworkDetailsButton(item){
  return '<button class="secondary" type="button" data-homework-plan="'+esc(item.id)+'">作业详情</button>';
 }
 function canTakeOver(item,job,previewStatus){
- if(item.completed||item.expired||item.canOpen===false||homeworkNotOpen(item)||
+ if(item.completed||homeworkEnded(item,job)||item.canOpen===false||homeworkNotOpen(item)||
     item.status==='submitted'||previewStatus==='submitted'||job?.status==='submitted'||job?.submissionIssue==='uncertain'||
     job?.reviewPending||homeworkProgressStates.has(job?.status)||job?.status==='waiting'||![5,6,9].includes(item.type))return false;
  if(job?.status==='external'||job?.canResume)return true;
@@ -1527,11 +1527,12 @@ function homeworkStageTime(since){
 }
 function homeworkCardState(item,job){
  if(item.completed||item.status==='submitted'||job?.status==='submitted')return ['success','成功'];
+ if(homeworkEnded(item,job))return ['not-started','已截止'];
  if(job?.submissionIssue==='uncertain')return ['answering','作答中'];
  if(job?.status==='error'||job?.reviewError||job?.status==='platform'&&(job.submissionIssue||job.startUnconfirmed))return ['error','失败'];
  if(job?.status==='saved'&&job.savedVerified&&job.submissionIssue!=='deadline'||homeworkReferenceReady(item,job))return ['success','成功'];
  if(item.status==='in-progress'||job?.appStarted||['waiting','external','active'].includes(job?.status))return ['answering','作答中'];
- return homeworkNotOpen(item)||item.expired?['not-started','未开始']:['published','进行中'];
+ return homeworkNotOpen(item)?['not-started','未开始']:['published','进行中'];
 }
 function homeworkReferenceReady(item,job){
  return job?.status==='ready'&&job.hasAnswers&&(job.referenceOnly||item.type===6);
@@ -1542,25 +1543,58 @@ function homeworkQuestionCount(item,job){
 function homeworkNotOpen(item){
  return item.locked||Number.isFinite(item.publishedAt)&&item.publishedAt>Date.now();
 }
+function homeworkDeadline(item,job){
+ // Both dates and the personal timer are already in milliseconds.
+ const times=[item.deadline,job?.deadline,job?.end].filter(value=>Number.isFinite(value)&&value>0&&value<=8.64e15);
+ return times.length?Math.min(...times):null;
+}
+function homeworkEnded(item,job){
+ const end=homeworkDeadline(item,job);
+ return !!item.expired||item.status==='expired'||end!==null&&end<=Date.now();
+}
+function homeworkSubmitDue(job){
+ return job?.status==='waiting'&&Number.isFinite(job.submitAt)&&job.submitAt<=Date.now();
+}
+function homeworkSaveSynced(job,preview){
+ return typeof job?.paperRevision==='string'&&!!job.paperRevision.trim()&&!preview?.failed&&!preview?.loading&&
+  job.paperRevision===preview?.paperRevision;
+}
 function homeworkCountdown(until){
  const seconds=Math.max(0,Math.ceil((until-Date.now())/1000));
+ if(seconds>=86400)return Math.floor(seconds/86400)+' 天 '+Math.floor(seconds/3600)%24+' 小时';
+ if(seconds>=3600)return Math.floor(seconds/3600)+' 小时 '+Math.floor(seconds/60)%60+' 分';
  return seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒':seconds+' 秒';
 }
-function homeworkWaitingMarkup(job){
+function homeworkTimeMarkup(item,job,details=false){
+ const end=homeworkDeadline(item,job);
+ if(!end)return '';
+ const running=!item.completed&&item.status!=='submitted'&&job?.status!=='submitted'&&!homeworkEnded(item,job);
+ const remaining=running&&(details||job?.appStarted||item.status==='in-progress');
+ return '<time class="homework-due" datetime="'+new Date(end).toISOString()+'"'+(running?' data-homework-deadline="'+end+'"':'')+'>'+
+  '截止 '+homeworkDate(end)+(remaining?' · 剩余 <span data-homework-countdown="'+end+'">'+homeworkCountdown(end)+'</span>':'')+'</time>';
+}
+function homeworkWaitingMarkup(item,job){
+ if(homeworkEnded(item,job))return '已截止，请核对交卷状态';
+ if(homeworkSubmitDue(job))return '定时交卷时间已到，正在核对状态';
  if(!Number.isFinite(job.submitAt))return '等待提交中';
+ const end=homeworkDeadline(item,job);
+ if(end&&job.submitAt>=end)return '定时交卷不早于截止时间，请及时手动交卷';
  return '等待提交中 <span data-homework-countdown="'+job.submitAt+'">'+homeworkCountdown(job.submitAt)+'</span>';
 }
 function homeworkStageMarkup(item,job){
- if(job?.status==='waiting')return '<span class="homework-current-stage">'+homeworkWaitingMarkup(job)+'</span>';
+ if(job?.status==='waiting'&&!item.completed&&item.status!=='submitted')return '<span class="homework-current-stage">'+homeworkWaitingMarkup(item,job)+'</span>';
+ if(homeworkEnded(item,job)&&!item.completed&&item.status!=='submitted'&&!job?.reviewPending&&
+    !['submitted','submitting','error','platform','cancelled'].includes(job?.status))
+  return '<span class="homework-current-stage">'+(job?.savedVerified?'答案已保存，请核对交卷状态':'已截止')+'</span>';
  const activity={deploy:'部署听力模型中',transcribe:'听力转写中',generate:'模型生成答案中'};
  const stage={checking:'检查作业中',starting:'开始答题中',queued:'等待处理',preparing:'读取题目中',answering:'模型生成答案中',saving:'保存核对中',submitting:'提交中'};
  const working=job?.reviewPending?'生成解析中':homeworkProgressStates.has(job?.status)?activity[job.activityStage]||stage[job.status]:'';
  if(working)return '<span class="homework-current-stage ai-breathing">'+working+'…</span>';
  const text=job?.startUnconfirmed?'开卷待核对':job?.submissionIssue==='uncertain'?'交卷待核对':job?.status==='error'||job?.reviewError||job?.status==='platform'&&job.submissionIssue?job.reviewError||job.message:
-  item.completed||job?.status==='submitted'?(item.statusLabel==='待批阅'?'已交卷，待批阅':'已交卷'):job?.status==='saved'&&job.submissionIssue==='deadline'?'已保存，请手动交卷':
+  item.completed||item.status==='submitted'||job?.status==='submitted'?(item.statusLabel==='待批阅'?'已交卷，待批阅':'已交卷'):job?.status==='saved'&&job.submissionIssue==='deadline'?'已保存，请手动交卷':
   job?.status==='saved'&&job.savedVerified?'仅保存，已核对':job?.status==='external'?(job.startRequestSent?'等待接管':'其他端作答'):
-  job?.status==='cancelled'?'已取消':job?.interactive&&job.hasAnswers?'答案已生成':job?.interactive&&job.appStarted?'手动作答中':homeworkReferenceReady(item,job)?'参考答案已生成':
-  homeworkNotOpen(item)?'尚未开放':item.expired?'已截止':item.status==='in-progress'?'手动作答中':'';
+  job?.status==='cancelled'?(job.savedVerified?'定时交卷已取消，已保存答案保留':'已取消'):job?.interactive&&job.hasAnswers?'答案已生成':job?.interactive&&job.appStarted?'手动作答中':homeworkReferenceReady(item,job)?'参考答案已生成':
+  homeworkNotOpen(item)?'尚未开放':item.status==='in-progress'?'手动作答中':'';
  return text?'<span class="homework-current-stage" title="'+esc(text)+'">'+esc(text)+'</span>':'';
 }
 function homeworkCardTitle(item,job){
@@ -1569,9 +1603,7 @@ function homeworkCardTitle(item,job){
   '<span class="homework-phase" data-tone="'+tone+'">'+label+'</span></div>';
 }
 function homeworkCardMeta(item,job){
- const end=job?.end||item.deadline;
- return '<div class="homework-card-meta"><span>'+esc(item.courseName)+'</span>'+(Number.isFinite(end)&&end>0?
-  '<time class="homework-due" datetime="'+new Date(end).toISOString()+'">截止 '+homeworkDate(end)+'</time>':'')+'</div>';
+ return '<div class="homework-card-meta"><span>'+esc(item.courseName)+'</span>'+homeworkTimeMarkup(item,job)+'</div>';
 }
 function pendingHomeworkMarkup(item,job){
  const total=homeworkQuestionCount(item,job);
@@ -1580,7 +1612,7 @@ function pendingHomeworkMarkup(item,job){
   '</div><div class="homework-run-line">'+count+homeworkStageMarkup(item,job)+'</div><div class="homework-actions">'+homeworkListActions(item,job)+'</div></article>';
 }
 function renderHomework({animate=false}={}){
- const historical=homeworkMode==='history',scan=historical?homeworkHistoryScan:homeworkScan,list=[...(historical?homeworkHistory:homeworkCache)].sort(settings.homeworkSort==='deadline'?(a,b)=>(a.deadline??Infinity)-(b.deadline??Infinity):(a,b)=>(b.publishedAt||b.deadline||0)-(a.publishedAt||a.deadline||0)),box=$('#homework-list');
+ const historical=homeworkMode==='history',scan=historical?homeworkHistoryScan:homeworkScan,list=[...(historical?homeworkHistory:homeworkCache)],box=$('#homework-list');
  box.dataset.view=homeworkMode;
  $('#homework-ai-slot').inert=historical;
  if(historical&&box.getClientRects().length){
@@ -1595,10 +1627,13 @@ function renderHomework({animate=false}={}){
  if(!historical){
   const shown=new Set(list.map(item=>item.id));
   for(const job of homeworkJobs){
-   const retryPending=job.status==='error'&&job.retryAt>Date.now()&&(!job.end||job.end>Date.now());
+   const retryPending=job.status==='error'&&job.retryAt>Date.now()&&!homeworkEnded({},job);
    if(!shown.has(job.id)&&(job.reviewPending||activeHomeworkStates.has(job.status)||retryPending||job.submissionIssue==='uncertain'))list.push({id:job.id,title:job.title,courseName:job.course,courseId:job.courseId,type:job.activityType,deadline:job.end,canOpen:false});
   }
  }
+ const due=item=>homeworkDeadline(item,jobsById.get(item.id));
+ list.sort(settings.homeworkSort==='deadline'?(a,b)=>(due(a)??Infinity)-(due(b)??Infinity):
+  (a,b)=>(b.publishedAt||due(b)||0)-(a.publishedAt||due(a)||0));
  pagination.hidden=!historical||pageCount<2;
  if(historical){
   homeworkHistoryPage=Math.max(1,Math.min(homeworkHistoryPage,pageCount));
@@ -1680,6 +1715,14 @@ async function loadHomework({force=false,quiet=false,pendingOnly=false}={}){
   const result=await api('/homework'+(force?'?refresh=1':''));
   if(owner!==state.profile?.id)return;
   homeworkCache=result.items;
+  if($('#homework-plan-dialog').open&&!planHistorical&&planItem){
+   // Preserve the object held by an in-flight preview while applying new dates and titles.
+   const index=homeworkCache.findIndex(entry=>entry.id===planItem.id);
+   if(index>=0){
+    homeworkCache[index]=Object.assign(planItem,homeworkCache[index]);
+    showHomeworkJob();
+   }
+  }
   recordHomeworkNotices(result.items,result.existingIds);
   homeworkScan=result;
   if(!viewingHomeworkHistory())renderHomework();
@@ -1828,32 +1871,34 @@ async function requestHomeworkExplanation(){
  finally{if(planRevision===revision){planBusy=false;planRequestAt=0;showHomeworkJob();}}
 }
 
-function homeworkPrimaryAction(item,job,{historical=false,previewStatus}={}){
- if(historical||item.expired||item.completed||item.canOpen===false||homeworkNotOpen(item)||
+function homeworkPrimaryAction(item,job,{historical=false,previewStatus,preview}={}){
+ if(historical||homeworkEnded(item,job)||item.completed||item.canOpen===false||homeworkNotOpen(item)||
    [item.status,job?.status,previewStatus].includes('submitted')||job?.reviewPending||job?.submissionIssue==='uncertain'||
    canTakeOver(item,job,previewStatus)||homeworkProgressStates.has(job?.status))return null;
  if(job?.startUnconfirmed)return job.canRetry?{route:'retry',label:'刷新状态'}:null;
+ if(job?.failureStage==='save'&&!homeworkSaveSynced(job,preview))return null;
  if(job?.canRetry&&job.failureStage!=='submit')return {route:'retry',label:job.failureStage==='save'?'重试保存':'重试生成'};
  if(job?.savedVerified||job?.status==='waiting'||job?.status==='platform'||job?.appStarted&&!job.interactive||
    !job?.referenceOnly&&job?.status==='ready')return null;
  return {route:'generate',label:'生成答案'};
 }
 function homeworkManualAction(item,job,{historical=false,previewStatus}={}){
- if(homeworkNotOpen(item)||item.canOpen===false||item.expired&&!historical)return null;
+ if(homeworkNotOpen(item)||item.canOpen===false)return null;
  if(historical||item.completed||[item.status,job?.status,previewStatus].includes('submitted'))return '查看原作业';
- if(job?.startUnconfirmed)return '在雨课堂核对';
- if(job?.submissionIssue==='uncertain'||job?.appStarted)return '查看答题页面';
+ if(job?.startUnconfirmed||job?.submissionIssue==='uncertain')return '在雨课堂核对';
+ if(homeworkEnded(item,job)||homeworkSubmitDue(job))return null;
+ if(job?.appStarted)return '查看答题页面';
  return [item.status,previewStatus].includes('in-progress')||job?.status==='external'?'继续手动答题':'开始手动答题';
 }
-function currentHomeworkActions(){
- return {historical:planHistorical,previewStatus:homeworkPreview?.status};
+function currentHomeworkActions(preview=homeworkPreview){
+ return {historical:planHistorical,previewStatus:preview?.status,preview};
 }
 function paperActions(item,job,preview){
- const options=currentHomeworkActions();
+ const options=currentHomeworkActions(preview);
  const completed=item.completed||[job?.status,item.status,preview?.status].includes('submitted');
  const finished=completed||planHistorical;
- const unavailable=finished||homeworkNotOpen(item)||item.canOpen===false||item.expired||
-  job?.submissionIssue==='uncertain'||job?.end>0&&job.end<=Date.now();
+ const unavailable=finished||homeworkNotOpen(item)||item.canOpen===false||homeworkEnded(item,job)||
+  job?.submissionIssue==='uncertain'||homeworkSubmitDue(job);
  const resume=!unavailable&&canTakeOver(item,job,preview?.status);
  const busy=!!(planBusy||planCancelling||homeworkOpening||preview?.loading||
   homeworkProgressStates.has(job?.status)||job?.reviewPending);
@@ -1869,8 +1914,10 @@ function paperActions(item,job,preview){
 }
 function updatePaperHeader(item,job){
  const [tone,label]=homeworkCardState(item,job);
+ const name=$('#homework-plan-name');
+ if(name.textContent!==item.title)name.textContent=name.title=item.title;
  const phase=$('#homework-plan-phase');
- if(phase.dataset.tone!==tone){
+ if(phase.dataset.tone!==tone||phase.textContent!==label){
   phase.dataset.tone=tone;phase.textContent=label;paperView.enter(phase);
  }
 }
@@ -1881,25 +1928,29 @@ function updatePaperButtons(item,job,preview,actions){
  const placeholder=$('#homework-placeholder'),opening=homeworkOpening?.id===item.id;
  const confirming=!!confirmPaper;
  const canStop=!finished&&cancellableHomeworkStates.has(job?.status)&&job?.status!=='active';
+ const ended=homeworkEnded(item,job);
+ const unsynced=job?.failureStage==='save'&&job.canRetry&&!homeworkSaveSynced(job,preview);
  const showOfficial=!!manual&&(finished||job?.startUnconfirmed||job?.submissionIssue==='uncertain'||preview?.failed||job?.submissionIssue==='session'||
   job?.status==='error'&&!job?.canRetry&&!job?.interactive);
  const canBegin=!unavailable&&!resume&&!busy&&!job?.appStarted&&!job?.startUnconfirmed&&!!manual&&!preview?.questions?.length&&!preview?.failed;
  placeholder.setAttribute('aria-disabled',String(!canBegin));
  placeholder.tabIndex=canBegin?0:-1;
  placeholder.title=canBegin?'开始手动答题':'';
- placeholder.textContent=preview?.loading?'正在读取题目…':finished?'暂无可查看的题目':
+ placeholder.textContent=preview?.loading?'正在读取题目…':finished?'暂无可查看的题目':ended?'已截止':
   resume||job?.appStarted?'暂不可预览':job?.startUnconfirmed?'未确认是否开卷':
   confirmStart?.action==='begin'?'开始手动答题':'未开始作答';
  adopt.hidden=!resume||confirming;adopt.disabled=busy;
  generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary;
  generate.disabled=busy||!primary||unavailable||resume;
- generate.textContent=confirmStart?.action==='generate'?'开始并生成':primary?.label||'生成答案';
- generate.title=generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
+ generate.textContent=confirmStart?.action==='generate'?'开始并生成':primary?.label||(unsynced?'重试保存':'生成答案');
+ generate.title=unsynced?'请重新打开作业详情，核对当前试卷':generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':
+  job?.failureStage==='save'?'重新保存当前试卷的答案':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
  send.hidden=finished||!!job?.startUnconfirmed;send.disabled=!submit;
  send.textContent=confirming?'确认提交':'提交试卷';
- cancel.hidden=!canStop&&!confirming&&!confirmStart;
- cancel.textContent=confirming||confirmStart?'取消':job?.status==='waiting'?'取消定时交卷':'停止处理';
- cancel.disabled=planCancelling;
+ $('#homework-plan-back').hidden=!confirming&&!confirmStart;
+ cancel.hidden=!canStop;
+ cancel.textContent=job?.status==='waiting'?'取消定时交卷':'停止处理';
+ cancel.disabled=planCancelling||job?.status==='waiting'&&(planBusy||ended||homeworkSubmitDue(job));
  official.hidden=!showOfficial||confirming;official.disabled=busy;
  official.classList.toggle('is-loading',opening);
  official.textContent=opening?'正在打开…':manual||'查看原作业';
@@ -1910,19 +1961,27 @@ function updatePaperButtons(item,job,preview,actions){
 function updatePaperMessage(item,job,preview,actions){
  const result=$('#homework-plan-result');
  const stage=homeworkStage(job);
+ const waiting=job?.status==='waiting'&&!actions.finished;
  let markup='';
  if(confirmPaper)markup=esc(confirmPaper.message);
  else if(confirmStart)markup='开始后可能立即计时，请再次点击确认';
  else if(planRequestError||job?.reviewError)markup=esc(planRequestError||job.reviewError);
+ else if(!waiting&&!actions.finished&&homeworkEnded(item,job))markup=homeworkStageMarkup(item,job);
  else if(stage?.progress&&stage.progress.total>0&&stage.status!=='submitting')markup=progressMarkup(stage);
- else if(stage||job?.status==='waiting')markup=homeworkStageMarkup(item,job);
+ else if(stage)markup=homeworkStageMarkup(item,job);
  else if(planRequestAt)markup='<span class="ai-breathing">'+esc(planActionLabel)+'…</span>';
+ else if(job?.failureStage==='save'&&job.canRetry&&!homeworkSaveSynced(job,preview))
+  markup=preview?.loading?'正在同步试卷…':'试卷尚未同步，请重新打开作业详情后再保存';
  else if(preview?.failed)markup=esc(preview.message);
  else if(job?.startUnconfirmed)markup=preview?.questions?.length?'开卷待核对':'';
- else if(job?.status==='error'||job?.submissionIssue)markup=homeworkStageMarkup(item,job);
+ else if(job?.status==='error'||job?.submissionIssue||job?.status==='cancelled'&&job.savedVerified)markup=homeworkStageMarkup(item,job);
  else if(actions.completed&&!preview?.questions?.length&&Number.isFinite(item.score))markup='得分 '+esc(item.score);
- if(result.dataset.value!==markup){
-  result.dataset.value=markup;result.innerHTML=markup;result.hidden=!markup;
+ if(waiting)markup=[markup,homeworkStageMarkup(item,job)].filter(Boolean).join('<br>');
+ if(!actions.finished)markup=[markup,homeworkTimeMarkup(item,job,true)].filter(Boolean).join('<br>');
+ // The one-second clock updates its own text. Polling should not restart the entrance animation.
+ const value=markup.replace(/(<span data-homework-countdown="[^"]+">)[^<]*/g,'$1');
+ if(result.dataset.value!==value){
+  result.dataset.value=value;result.innerHTML=markup;result.hidden=!markup;
   if(markup)paperView.enter(result);
  }
 }
@@ -2006,7 +2065,7 @@ $('#homework-plan-explanation').onclick=requestHomeworkExplanation;
 async function visitOfficialHomework(){
  const item=planItem,revision=planRevision;
  if(!item||homeworkOpening||planBusy||planCancelling)return;
- if(!homeworkManualAction(item,homeworkJobFor(item),currentHomeworkActions()))return;
+ if(!homeworkManualAction(item,homeworkJobFor(item),currentHomeworkActions())){showHomeworkJob();return;}
  planRequestError='';
  try{await openHomework(item,{historical:planHistorical});}
  catch(error){
@@ -2050,6 +2109,10 @@ async function runPaperAction(action,entries,options={}){
  const item=planItem,owner=state.profile?.id,revision=planRevision;
  if(!item||planBusy||planCancelling||homeworkOpening||planHistorical)return;
  const job=homeworkJobFor(item);
+ const retrySave=action==='retry'&&job?.failureStage==='save'&&!job.startUnconfirmed;
+ if(homeworkEnded(item,job)||homeworkSubmitDue(job)||item.completed||item.canOpen===false||homeworkNotOpen(item)||
+    [item.status,job?.status,homeworkPreview?.status].includes('submitted')||job?.submissionIssue==='uncertain'||
+    retrySave&&!homeworkSaveSynced(job,homeworkPreview)){showHomeworkJob();return;}
  if(job?.startUnconfirmed&&['begin','generate','submit'].includes(action))return;
  const unlock=action==='adopt'&&options.overwrite===true;
  if(unlock){
@@ -2073,6 +2136,7 @@ async function runPaperAction(action,entries,options={}){
  showHomeworkJob();
  try{
   const input={id:item.id,owner};
+   if(retrySave)input.revision=job.paperRevision;
   if(unlock)Object.assign(input,{overwrite:true,revision:options.revision});
   if(action==='submit')Object.assign(input,{entries,confirmed:true,revision:job?.paperRevision});
   const result=await api('/homework/'+action,input);
@@ -2103,15 +2167,18 @@ $('#homework-plan-generate').onclick=()=>{
  if(!planItem||confirmPaper||$('#homework-plan-generate').disabled)return;
  const action=homeworkPrimaryAction(planItem,homeworkJobFor(planItem),currentHomeworkActions());
  if(action)return runPaperAction(action.route);
+ showHomeworkJob();
 };
 $('#homework-plan-submit').onclick=()=>{
  const item=planItem;
  if(!item||planBusy||planCancelling||$('#homework-plan-submit').disabled)return;
+ const job=homeworkJobFor(item);
+ if(!paperActions(item,job,homeworkPreview).submit){showHomeworkJob();return;}
  if(item.type===6){
   toast('此练习需在雨课堂填写并提交');
   return visitOfficialHomework();
  }
- const job=homeworkJobFor(item),missing=paperView.missing();
+ const missing=paperView.missing();
  if(missing.length){
   paperView.go(missing[0]);toast('还有 '+missing.length+' 题未作答');return;
  }
@@ -2129,21 +2196,34 @@ $('#homework-plan-submit').onclick=()=>{
  }
  return runPaperAction('submit',paperView.entries());
 };
+$('#homework-plan-back').onclick=()=>{confirmPaper=confirmStart=null;showHomeworkJob();};
 $('#homework-plan-cancel').onclick=async()=>{
- if(confirmPaper||confirmStart){confirmPaper=confirmStart=null;showHomeworkJob();return;}
  const item=planItem,owner=state.profile?.id;
- if(!item||planCancelling||!cancellableHomeworkStates.has(homeworkJobFor(item)?.status))return;
- if(!owner)return;
+ if(!item||!owner||planCancelling||$('#homework-plan-cancel').hidden)return;
+ const job=homeworkJobFor(item);
+ if(!cancellableHomeworkStates.has(job?.status)||job.status==='active')return;
+ if(job.status==='waiting'&&(planBusy||homeworkEnded(item,job)||homeworkSubmitDue(job))){showHomeworkJob();return;}
  const revision=planRevision;
+ confirmPaper=confirmStart=null;
  planCancelling=true;planRequestError='';showHomeworkJob();
  try{await api('/homework/cancel',{id:item.id,owner});await loadHomeworkJobs();}
  catch(error){if(revision===planRevision)planRequestError=error.message;}
  finally{if(revision===planRevision){planCancelling=false;showHomeworkJob();}}
 };
 let lastHomeworkJobsPoll=0,homeworkJobsPolling=false;
+function updateHomeworkClocks(){
+ const now=Date.now();
+ let changed=$$('#homework-list [data-homework-deadline]').some(node=>Number(node.dataset.homeworkDeadline)<=now);
+ for(const clock of $$('#homework-list [data-homework-countdown],#homework-plan-dialog[open] [data-homework-countdown]')){
+  const until=Number(clock.dataset.homeworkCountdown);
+  if(until<=now)changed=true;
+  else clock.textContent=homeworkCountdown(until);
+ }
+ if(changed){renderHomework();showHomeworkJob();}
+}
 setInterval(()=>{
  if(document.hidden)return;
- for(const clock of $$('[data-homework-countdown]'))clock.textContent=homeworkCountdown(Number(clock.dataset.homeworkCountdown));
+ updateHomeworkClocks();
  for(const clock of $$('[data-homework-stage-since]'))clock.textContent=homeworkStageTime(Number(clock.dataset.homeworkStageSince));
  if(!state.profile)return;
  const interval=$('#homework-plan-dialog').open?2000:5000;
@@ -2156,7 +2236,10 @@ function refreshPendingHomework(){
  if(state.profile&&!document.hidden&&Date.now()-lastHomeworkRead>=60000)return loadHomework({quiet:true,pendingOnly:true});
 }
 scheduleAutoRefresh(15000,refreshPendingHomework);
-document.addEventListener('visibilitychange',refreshPendingHomework);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden)updateHomeworkClocks();
+ refreshPendingHomework();
+});
 const pinIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4v2H6v-2l4-4-1-6Z"/><path d="M12 15v6"/></svg>';
 const coursePins=window.pojingCoursePins.createCoursePins({getOwner:()=>state.profile?.id,getCourses:()=>courseCache,setCourses:value=>{courseCache=value;},save:(id,pinned)=>api('/courses/pin',{id,pinned}),onChange:()=>renderCourseList(),onResult:result=>{lastCoursesRead=Date.now();toast(result.verified?(result.pinned?'课程已置顶':'已取消置顶'):'正在同步置顶');if(!result.verified)setTimeout(()=>loadAllCourses({quiet:true}),1000);},onError:error=>toast(error.message)});
 function syncPinButtons(){for(const button of $$('#all-courses [data-pin-id]')){button.disabled=false;button.setAttribute('aria-busy',String(coursePins.isPending(button.dataset.pinId)));}}

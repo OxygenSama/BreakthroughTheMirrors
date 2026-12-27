@@ -17,7 +17,7 @@ npm.cmd run prepare:vault
 
 ## 日常上传
 
-以下命令在 `desktop-client` 中执行。示例假定要从 0.2.232 升到 0.2.233。
+以下命令在 `desktop-client` 中执行。示例假定要从 0.2.233 升到 0.2.234。
 
 ### 1. 核对仓库并同步
 
@@ -69,7 +69,7 @@ git diff --cached
 ### 5. 提交并推送
 
 ```powershell
-git commit -m "修复课堂重连时的课件错位，防止旧作业误启动和重复开卷，更新到 0.2.233"
+git commit -m "统一作业截止与个人计时，核对试卷版本和交卷状态，更新到 0.2.234"
 git log -1 --format="%h %an <%ae> %s"
 git push -u origin main
 ```
@@ -107,7 +107,7 @@ Get-FileHash -LiteralPath ".\dist\BreakthroughTheMirrors-$version-win-x64.pjupda
 ## 准备好分发文件后再发布
 
 1. 打开 [新建 Release](https://github.com/OxygenSama/BreakthroughTheMirrors/releases/new)，选定上一步已验证的提交。若目标是 main，请先确认分支顶端仍然是这个提交。
-2. 创建与软件版本对应的标签，例如 `v0.2.233`。填写版本标题和简明更新内容。更换版本时使用新标签。
+2. 创建与软件版本对应的标签，例如 `v0.2.234`。填写版本标题和简明更新内容。更换版本时使用新标签。
 3. 将对应版本的 `.pjupdate` 作为发布附件上传，核对版本、文件名、大小和 SHA-256。另有普通安装包时，先在干净环境验收，再附上安装包和校验值。不要把私钥、令牌或用户目录一起上传。
 4. 未准备好时保存草稿。确认可以分发后，取消预发布勾选并选择 **Publish release**。详见 [GitHub 发布管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
 5. 在支持签名更新的较低版本中点「检查更新」，依次核对下载、安装、稍后重启、下一次启动后的版本号。再验证关闭自动更新后的手动检查。私库的发布内容仅对有访问权限的账号可见。

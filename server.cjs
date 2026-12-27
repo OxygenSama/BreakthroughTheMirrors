@@ -367,7 +367,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/homework/confirm-start':case '/api/homework/defer-start':
       case '/api/homework/review-shown':case '/api/homework/review':case '/api/homework/save-retained':
        return json(res,410,{error:'操作已更新，请刷新作业详情',code:410});
-      case '/api/homework/retry':result={jobs:await homeworkRunner.retry(String(input.id))};break;
+      case '/api/homework/retry':result={jobs:await homeworkRunner.retry(String(input.id),{revision:input.revision})};break;
       case '/api/ai/config':syncAccount();if(input.owner!==undefined&&String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().save(input);onAIConfig(connections.save());break;
       case '/api/ai/chat':{syncAccount();const owner=active.profile?.id;if(!owner)throw new PlatformError('请先登录');result=await connections.current().chat(input.messages);if(active.profile?.id!==owner)throw new PlatformError('账号已切换，结果不再显示');break;}
       case '/api/ai/delete':syncAccount();if(String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().remove(String(input.id));onAIConfig(connections.save());break;
