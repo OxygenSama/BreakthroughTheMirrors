@@ -162,3 +162,76 @@ test('manual reentry and repeated failures share one check-in notice per lesson 
  c.reportCheckin('2',null,{name:'其他课堂'});
  assert.equal(notices.at(-1),'「其他课堂」签到成功');
 });
+test('refresh reconciles uncertain attendance without repeating a dispatched check-in',async()=>{
+ for(const error of [Error('disconnected'),{code:503},{code:409,status:400,unconfirmed:true},{code:-1,unconfirmed:true}]){
+  const {context:c}=fixture(),writes=[],notices=[];
+  let joined=false;
+  c.toast=message=>notices.push(message);
+  c.api=async(route,data)=>{
+   if(route==='/lessons')return {lessons:[{id:'1',name:'课程',rawJoined:joined,serverJoined:joined}]};
+   assert.equal(route,'/checkin');
+   writes.push([data.id,data.owner]);
+   throw error;
+  };
+  await c.refresh();
+  await c.refresh();
+  assert.match(c.checkinResults.get('1'),/结果待确认/);
+  joined=true;
+  await c.refresh({checkin:false});
+  await c.refresh();
+  assert.equal(c.checkinResults.get('1'),'签到成功');
+  assert.equal(c.classroomEntryErrors.has('1'),false);
+  assert.deepEqual(writes,[['1','7']]);
+  assert.equal(notices.length,2);
+ }
+});
+test('a local mutation lock can retry, a remote rejection with the same code cannot',async()=>{
+ for(const status of [400,409]){
+  const {context:c}=fixture();
+  let writes=0;
+  c.api=async route=>{
+   if(route==='/lessons')return {lessons:[{id:'1',rawJoined:false}]};
+   if(++writes===1)throw Object.assign(Error('busy'),{code:409,status});
+   return {accepted:true};
+  };
+  await c.refresh();
+  await c.refresh();
+  await c.refresh();
+  assert.equal(writes,status===409?2:1);
+ }
+});
+test('an uncertain check-in offers a read-only status check before manual entry',async()=>{
+ const {context:c,calls}=fixture();
+ const actions=()=>({classList:{toggle(name,on){this[name]=on;}},removeAttribute(){},setAttribute(){}});
+ const notices=[];
+ c.toast=message=>notices.push(message);
+ const status={},sync=Object.assign(actions(),{dataset:{syncScan:'1'}}),enter=Object.assign(actions(),{
+  dataset:{enter:'1'},closest:()=>({querySelector:selector=>selector==='[data-sync-scan]'?sync:status})
+ });
+ c.$$=()=>[enter];
+ c.$('#lessons').querySelectorAll=selector=>selector==='[data-sync-scan]'?[sync]:[enter];
+ let joined=false;
+ c.api=async route=>{
+  calls.push(route);
+  if(route==='/checkin')throw Object.assign(Error('timeout'),{unconfirmed:true,code:-1});
+  if(route==='/lessons')return {lessons:[{id:'1',serverJoined:joined,rawJoined:joined}]};
+  throw Error('unexpected write');
+ };
+ await c.refresh();
+ assert.equal(enter.textContent,'手动进班');
+ assert.equal(enter.classList.secondary,true);
+ assert.equal(sync.hidden,false);
+ assert.equal(sync.classList.primary,true);
+ assert.equal(sync.textContent,'同步签到状态');
+ await sync.onclick();
+ assert.match(notices.at(-1),/官方小程序核对/);
+ joined=true;
+ const pending=sync.onclick();
+ assert.equal(enter.disabled,true);
+ await pending;
+ assert.equal(sync.hidden,true);
+ assert.equal(enter.classList.primary,true);
+ assert.equal(enter.textContent,'进入课堂');
+ assert.equal(status.textContent,'签到成功');
+ assert.deepEqual(calls,['/lessons','/checkin','/lessons','/lessons']);
+});

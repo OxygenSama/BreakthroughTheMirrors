@@ -469,7 +469,12 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
        await active.enter(String(input.id??''));
        result=state();
        break;
-      case '/api/checkin':await active.checkin(String(input.id??''));result={accepted:true};break;
+      case '/api/checkin':
+       if(!requestOwner||input.owner!==requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch)
+        throw new PlatformError('当前账号已切换',409);
+       await active.checkin(String(input.id??''));
+       result={accepted:true};
+       break;
       case '/api/room/refresh':{
        const source=active,lesson=source.lesson;
        if(!requestOwner||input.owner!==requestOwner||source.profile?.id!==requestOwner||source.epoch!==requestEpoch||

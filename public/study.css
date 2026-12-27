@@ -19,6 +19,7 @@
 .lesson-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .lesson-card-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .lesson-card-actions > button { white-space: nowrap; }
+.lesson-card-actions > [data-sync-scan].primary { order: 1; }
 .live-lesson-copy { min-width: 0; overflow-wrap: anywhere; }
 .live-lesson-copy p { color: var(--subtle); font-size: 13px; }
 .live-lesson-copy :is(h3, p:not(.lesson-verification)) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

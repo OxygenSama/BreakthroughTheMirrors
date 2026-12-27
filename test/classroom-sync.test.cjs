@@ -220,3 +220,16 @@ test('the retry control is exclusive to exhausted retries and coalesces rapid cl
  assert.equal(ui.state,latest);
  assert.equal(button.disabled,false);
 });
+test('check-in is bound to the account that requested it, including after a user switch',async t=>{
+ const {platform,post}=await service(t);
+ const writes=[];
+ platform.checkin=async id=>writes.push([platform.profile.id,id]);
+ for(const data of [{id},{owner:'old',id}]){
+  const res=await post('checkin',data);
+  assert.equal(res.body.code,409);
+ }
+ assert.equal((await post('checkin')).body.accepted,true);
+ platform.profile={id:'8'};
+ assert.equal((await post('checkin')).body.code,409);
+ assert.deepEqual(writes,[[owner,id]]);
+});

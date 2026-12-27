@@ -37,7 +37,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 function safeImage(s){try{const u=new URL(s,location.origin);return u.protocol==='https:'||u.origin===location.origin||/^data:image\/(png|jpeg|webp|gif);base64,/i.test(s)?s:'';}catch{return '';}}
 const toastQueue=window.pojingMotion.createToasts($('#toast-stack'),{reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches});
 function toast(message){toastQueue.push(message);}
-async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.code=result.code??response.status;error.retryAt=result.retryAt;error.unconfirmed=result.unconfirmed===true;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
+async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.status=response.status;error.code=result.code??response.status;error.retryAt=result.retryAt;error.unconfirmed=result.unconfirmed===true;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
 function refreshDelay(minimumMs,jitterMs=minimumMs/5){
  return minimumMs+Math.floor(Math.random()*jitterMs);
 }
@@ -781,13 +781,24 @@ async function refresh({checkin=true}={}){
     <article class="lesson-card">
      <div class="live-lesson-copy"><h3>${esc(x.name)}</h3>${x.teacher?'<p>'+esc(x.teacher)+'</p>':''}<p class="lesson-verification" role="status" hidden></p></div>
      <div class="lesson-card-actions">
-      <button class="secondary" data-sync-scan data-navigation hidden>同步签到状态</button>
+      <button class="secondary" data-sync-scan="${esc(x.id)}" data-navigation hidden>同步签到状态</button>
       <button class="primary" data-enter="${esc(x.id)}">进入课堂</button>
      </div>
     </article>`).join(''):'<div class="empty">暂无上课中的课堂</div>';
    grid.querySelectorAll('[data-enter]').forEach(button=>button.onclick=()=>enter(button.dataset.enter).catch(error=>showEnterError(button.dataset.enter,error)));
-   grid.querySelectorAll('[data-sync-scan]').forEach(button=>button.onclick=task(()=>refresh({checkin:false})));
+   grid.querySelectorAll('[data-sync-scan]').forEach(button=>button.onclick=task(async()=>{
+    const id=button.dataset?.syncScan,account=state.profile?.id;
+    await refresh({checkin:false});
+    if(account===state.profile?.id&&checkinPending(id))toast('雨课堂暂未确认签到，请在官方小程序核对');
+   }));
    if(lessons.length&&grid.getClientRects().length)animateClassroomPanel(grid);
+  }
+  for(const lesson of lessons){
+   const id=String(lesson.id);
+   if(lesson.serverJoined===true&&checkinPending(id)){
+    classroomEntryErrors.delete(id);
+    reportCheckin(id,null,{name:lesson.name});
+   }
   }
   syncEnterButtons();
   if(checkin&&settings.checkin==='immediate'){
@@ -804,18 +815,19 @@ async function refresh({checkin=true}={}){
     }
     autoAttempted.add(id);
     try{
-     await api('/checkin',{id});
-     if(owner!==state.profile?.id)break;
+     await api('/checkin',{id,owner});
+     if(owner!==state.profile?.id||liveRequest!==request)break;
      classroomScanRequired.delete(id);
      classroomEntryErrors.delete(id);
      reportCheckin(id,null,{name:lesson.name});
     }catch(error){
-     if(owner!==state.profile?.id)break;
+     if(owner!==state.profile?.id||liveRequest!==request)break;
      if(error.code===50070)rememberClassroomScan(id);
+     if(error.code===undefined||[502,503,504].includes(error.code))error.unconfirmed=true;
      reportCheckin(id,error,{name:lesson.name});
-     if(error.code===409||error.code===429||error.code===undefined||[502,503,504].includes(error.code)){
+     if(!error.unconfirmed&&(error.code===429||error.code===409&&error.status===409)){
       autoAttempted.delete(id);
-      if(error.code===409||error.code===429){syncEnterButtons();break;}
+      syncEnterButtons();break;
      }
      if(error.code!==50070)classroomEntryErrors.add(id);
     }
@@ -848,11 +860,15 @@ function rememberClassroomScan(id){
  classroomScanRequired.set(id,lesson?.serverJoined===true);
  syncEnterButtons();
 }
+function checkinPending(id){
+ const reported=checkinNotices.get(id);
+ return !!reported?.has('unconfirmed')&&!reported.has('success')&&!classroomScanRequired.has(id);
+}
 function reportCheckin(id,error,{name}={}){
  const requiresScan=error?.code===50070;
- const message=requiresScan?'请用手机扫描老师投屏的动态二维码。':error?'签到失败：'+error.message:'签到成功';
+ const message=requiresScan?'请用手机扫描老师投屏的动态二维码。':error?.unconfirmed?'签到结果待确认，请先同步签到状态':error?'签到失败：'+error.message:'签到成功';
  checkinResults.set(id,message);
- const outcome=requiresScan?'scan':error?'failure':'success';
+ const outcome=requiresScan?'scan':error?.unconfirmed?'unconfirmed':error?'failure':'success';
  const reported=checkinNotices.get(id)??new Set();
  if(reported.has(outcome))return;
  reported.add(outcome);
@@ -873,16 +889,26 @@ function syncEnterButtons(){
   const joinedBeforeScan=classroomScanRequired.get(id);
   const requiresScan=joinedBeforeScan!==undefined;
   const newlyJoined=joinedBeforeScan===false&&activeLessons.some(lesson=>String(lesson.id)===id&&lesson.serverJoined===true);
-  button.disabled=!!enteringRoom;
+  const pending=checkinPending(id);
+  button.disabled=!!enteringRoom||pending&&!!liveRequest;
   button.removeAttribute('title');
   button.removeAttribute('aria-description');
-  button.textContent=entering?'进班中…':requiresScan&&!newlyJoined?'扫码后进入':classroomEntryErrors.has(id)?'重试':'进入课堂';
+  if(pending){
+   const warning='手动进入会再次请求签到，建议先同步签到状态';
+   button.setAttribute('aria-description',warning);
+   button.setAttribute('title',warning);
+  }
+  button.classList?.toggle('primary',!pending);
+  button.classList?.toggle('secondary',pending);
+  button.textContent=entering?'进班中…':requiresScan&&!newlyJoined?'扫码后进入':pending?'手动进班':classroomEntryErrors.has(id)?'重试':'进入课堂';
   button.setAttribute('aria-busy',String(entering));
   const card=button.closest('.lesson-card');
   const syncButton=card?.querySelector('[data-sync-scan]');
   if(syncButton){
-   syncButton.hidden=!requiresScan||newlyJoined;
-   syncButton.disabled=!!liveRequest;
+   syncButton.hidden=!pending&&(!requiresScan||newlyJoined);
+   syncButton.classList?.toggle('primary',pending);
+   syncButton.classList?.toggle('secondary',!pending);
+   syncButton.disabled=!!liveRequest||entering;
    syncButton.setAttribute('aria-busy',String(!!liveRequest));
    syncButton.textContent=liveRequest?'同步中…':'同步签到状态';
   }
