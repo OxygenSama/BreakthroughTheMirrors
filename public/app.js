@@ -2854,6 +2854,43 @@ function chatMessageMarkup(message,index,sourcesExpanded){
   window.pojingChatProgress.markup(message)+(stopped?'':error)+content+attachments+images+warning+(stopped?error:'')+chatTimeMarkup(message)+'</div></article>';
 }
 const chatStage=$('.chat-stage'),chatLatest=$('#chat-latest');
+// Finished messages are append-only. Keep their nodes so later tokens do not
+// reset text selections, disclosure state, loaded images or code scroll offsets.
+const settledChatRows=new WeakMap();
+function renderChatMessages(box,messages,sameThread){
+ const previousCount=box.childElementCount;
+ let first=0;
+ if(sameThread){
+  for(const row of box.children){
+   if(first>=messages.length||settledChatRows.get(row)!==messages[first])break;
+   first++;
+  }
+ }else{
+  chatSourceObserver.disconnect();
+  box.replaceChildren();
+ }
+ if(first===previousCount&&first===messages.length)return;
+ const expanded=new Set();
+ while(box.childElementCount>first){
+  const row=box.lastElementChild;
+  if(row.querySelector('.chat-source-more[open]'))expanded.add(Number(row.dataset.chatIndex));
+  row.querySelectorAll('.chat-source-icon').forEach(badge=>chatSourceObserver.unobserve(badge));
+  row.remove();
+ }
+ if(first===messages.length)return;
+ const html=[];
+ for(let i=first;i<messages.length;i++)html.push(chatMessageMarkup(messages[i],i,expanded.has(i)));
+ box.insertAdjacentHTML('beforeend',html.join(''));
+ const animate=sameThread&&messages.length>previousCount&&!reducedMotion();
+ for(let i=first;i<messages.length;i++){
+  const row=box.children[i],message=messages[i];
+  // A stream can signal completion before image caching updates the last reply.
+  if(!message.pending&&!(chatState.busy&&i===messages.length-1&&message.role==='assistant'))settledChatRows.set(row,message);
+  row.querySelectorAll('.chat-source-icon').forEach(badge=>chatSourceObserver.observe(badge));
+  row.querySelectorAll('.chat-svg-source').forEach(d=>window.pojingMotion.attachDisclosure(d,{reducedMotion}));
+  if(animate&&i>=previousCount)row.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:280,easing:'cubic-bezier(.2,.8,.2,1)'});
+ }
+}
 let chatFollowLatest=true,chatScrollTop=0,chatJumpFrame=0;
 function chatAtBottom(){return chatStage.scrollHeight-chatStage.clientHeight-chatStage.scrollTop<=4;}
 function syncChatLatest(){
@@ -2905,23 +2942,19 @@ const chatResize=new ResizeObserver(()=>{
 });
 chatResize.observe($('#chat-messages'));
 chatResize.observe(chatStage);
-function renderChat({restartWelcome=false}={}){const thread=chatState.threads.find(t=>t.id===chatState.active),messages=thread?.messages||[],box=$('#chat-messages'),stage=chatStage,previousTop=stage.scrollTop,threadChanged=chatState.renderedThread!==chatState.active;
+function renderChat({restartWelcome=false}={}){
+ const thread=chatState.threads.find(t=>t.id===chatState.active),messages=thread?.messages||[];
+ const box=$('#chat-messages'),stage=chatStage,previousTop=stage.scrollTop,threadChanged=chatState.renderedThread!==thread;
  if(threadChanged){cancelChatJump();chatFollowLatest=true;}
  else if(!chatJumpFrame&&previousTop<chatScrollTop-.5&&stage.clientHeight)chatFollowLatest=false;
- chatState.renderedThread=chatState.active;const welcome = $('#chat-welcome');
+ chatState.renderedThread=thread;
+ const welcome = $('#chat-welcome');
  const wasHidden = welcome.classList.contains('hidden');
  welcome.classList.toggle('hidden', messages.length > 0);
  if (messages.length) stopChatWelcome();
  else if (wasHidden || restartWelcome) restartChatWelcome();
  $('#chat-new').disabled=chatState.loading||chatState.loadError;
- const previousCount=Number(box.dataset.messageCount||0),sameThread=box.dataset.renderedThread===thread?.id;
- const expanded=sameThread?new Set([...box.querySelectorAll('.chat-source-more[open]')].map(details=>Number(details.closest('[data-chat-index]').dataset.chatIndex))):null;
- box.dataset.renderedThread=thread?.id||'';box.dataset.messageCount=messages.length;
- chatSourceObserver.disconnect();
- box.innerHTML=messages.map((message,index)=>chatMessageMarkup(message,index,expanded?.has(index))).join('');
- box.querySelectorAll('.chat-source-icon').forEach(badge=>chatSourceObserver.observe(badge));
- if(sameThread&&messages.length>previousCount&&!reducedMotion())Array.from(box.children).slice(previousCount).forEach(el=>el.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:280,easing:'cubic-bezier(.2,.8,.2,1)'}));
- box.querySelectorAll('.chat-svg-source').forEach(d=>window.pojingMotion.attachDisclosure(d,{reducedMotion}));
+ renderChatMessages(box,messages,!threadChanged);
  renderChatThreads();
  const send=$('#chat-send');send.type=chatState.busy?'button':'submit';send.disabled=chatState.loading||chatState.loadError;
  send.setAttribute('aria-label',chatState.busy?'停止生成':'发送问题');
