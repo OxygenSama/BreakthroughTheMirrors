@@ -220,3 +220,65 @@ test('refreshing an unconfirmed start needs no paper revision, and historical ex
  assert(!control('manual').hidden&&control('manual').textContent==='查看原作业');
  assert(control('submit').hidden);
 });
+
+function restartFixture(){
+ const f=fixture(),{ui,job}=f,requests=[];
+ Object.assign(ui,{
+  updateCanPrompt:true,loggingOut:false,enteringRoom:null,leavingLesson:false,slideDownloading:false,
+  speechUI:{isBusy:()=>false},chatState:{},chatAttaching:false,chatComposing:false,
+  AbortSignal,homeworkScheduledStart:false,dismissAnimated(){f.control('dialog').open=false;},
+  api(route){
+   const request=Promise.withResolvers();
+   requests.push({route,...request});
+   return request.promise;
+  }
+ });
+ ui.$('#official-page').classList.contains=key=>key==='hidden';
+ vm.runInContext([
+  section('function closeHomeworkDetails()', "$('#homework-plan-close').onclick="),
+  section('async function requestHomeworkExplanation()', 'function homeworkPrimaryAction('),
+  section('function canPromptUpdate()', 'window.pojingFlushChatDrafts=')
+ ].join('\n'),ui);
+ Object.assign(job,{status:'ready',interactive:false});
+ return {...f,requests};
+}
+
+for(const action of ['generate','explanation','cancel']){
+ test('closing homework during '+action+' protects restart only while the operation is pending',async()=>{
+  const {ui,job,control,render,requests}=restartFixture();
+  if(action==='cancel')Object.assign(job,{status:'waiting',submitAt:start+10000});
+  render();
+  const work=action==='cancel'?control('cancel').onclick():
+   action==='explanation'?ui.requestHomeworkExplanation():ui.runPaperAction('generate');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].route,'/homework/'+action);
+  ui.closeHomeworkDetails();
+  ui.homeworkJobs=[];
+  assert.equal(ui.canPromptUpdate(),false);
+  if(action==='cancel')requests[0].reject(Error('temporary failure'));
+  else requests[0].resolve({});
+  await work;
+  assert.equal(ui.canPromptUpdate(),true);
+  assert.equal(ui.planBusy,false);
+  assert.equal(ui.planCancelling,false);
+ });
+}
+
+test('a late reply from the first paper does not release a second pending operation',async()=>{
+ const {ui,requests,control}=restartFixture();
+ const first=ui.runPaperAction('generate');
+ ui.closeHomeworkDetails();
+ control('dialog').open=true;
+ ui.planItem={...ui.planItem,id:'other'};
+ ui.planRevision++;
+ ui.homeworkJobs=[];
+ const second=ui.requestHomeworkExplanation();
+ assert.equal(requests.length,2);
+ requests[0].resolve({});
+ await first;
+ assert.equal(ui.canPromptUpdate(),false);
+ assert.equal(ui.planBusy,true);
+ requests[1].resolve({});
+ await second;
+ assert.equal(ui.canPromptUpdate(),true);
+});

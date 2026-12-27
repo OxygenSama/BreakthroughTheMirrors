@@ -63,7 +63,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  const lessonAI=new WeakMap();
  const classroomSubmitTimers=new Set();
  let streaming=0;
- const canRestart=()=>require('./lib/restart-guard.cjs').canRestart({
+ const canRestart=()=>!mutation&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
   lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
   jobs:homeworkRunner.status(),scheduledStart:homeworkRunner.hasScheduledStart(),speech:speechDeployment.status()
  });
@@ -86,7 +86,9 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    ...(entry.pending?{searchStatus:entry.searchStatus}:{})
   }))};
  }
- const state=()=>{syncAccount();return {sessionRestore:{...sessionRestore},profile:active.profile,rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};};
+ // HTTP snapshots and the event stream can reach a window in either order.
+ let stateSequence=0;
+ const state=()=>{syncAccount();return {stateSequence:++stateSequence,sessionRestore:{...sessionRestore},profile:active.profile,rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};};
  const eventFrame=(kind,data)=>`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
  const emit=(kind,data)=>{const payload=eventFrame(kind,data);for(const p of peers)p.write(payload);};
  const speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
@@ -379,9 +381,24 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
         return json(res,409,{error:'账号已切换，请重新确认退出登录'});
        }
        cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;
-      case '/api/enter':await active.enter(String(input.id??''));result={lesson:publicLesson()};break;
+      case '/api/enter':
+       if(!requestOwner||input.owner!==requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch)
+        throw new PlatformError('当前账号已切换',409);
+       await active.enter(String(input.id??''));
+       result=state();
+       break;
       case '/api/checkin':await active.checkin(String(input.id??''));result={accepted:true};break;
-      case '/api/room/refresh':{if(!active.lesson||active.lesson.id!==String(input.id))throw new PlatformError('当前课堂已切换');const source=active,lesson=source.lesson;await source.refreshClassroom();if(source.lesson!==lesson)throw new PlatformError('当前课堂已切换');result={lesson:publicLesson()};break;}
+      case '/api/room/refresh':{
+       const source=active,lesson=source.lesson;
+       if(!requestOwner||input.owner!==requestOwner||source.profile?.id!==requestOwner||source.epoch!==requestEpoch||
+          !lesson||lesson.id!==String(input.id))
+        throw new PlatformError('当前账号或课堂已切换',409);
+       await source.retryClassroom();
+       if(source.lesson!==lesson||source.profile?.id!==requestOwner||source.epoch!==requestEpoch)
+        throw new PlatformError('当前账号或课堂已切换',409);
+       result=state();
+       break;
+      }
       case '/api/presentation':result={slides:await active.presentation(String(input.id??''))};break;
       case '/api/leave':active.disconnect({emit:false});active.lesson=null;result=state();break;
       case '/api/classroom/danmu':

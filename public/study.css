@@ -406,6 +406,8 @@ main:has(#room:not(.hidden)) #classroom:not(.hidden), #room:not(.hidden), #room 
 #room-status[data-connected=true] { background: var(--online); }
 #room-status { flex: none; }
 #room-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
+#room-reconnect { flex: none; }
+#room-interaction #room-reconnect { margin-inline-start: auto; min-height: 34px; padding: 5px 11px; }
 .slide-stage {
   position: relative; flex: 1; width: 100%; min-height: 100px; overflow: hidden; isolation: isolate;
   align-self: center; display: grid; place-items: center; touch-action: pan-y; user-select: none;

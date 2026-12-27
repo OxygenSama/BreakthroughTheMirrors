@@ -253,7 +253,10 @@ window.addEventListener('online', refreshProfileOnReturn);
 document.addEventListener('visibilitychange', refreshProfileOnReturn);
 scheduleAutoRefresh(profileReturnInterval,refreshAccountProfile);
 
-function render(next,{reloadAvatar=false}={}){const previousUser=state.profile?.id,previousDeck=state.lesson?.presentationId;if(previousUser!==next.profile?.id||state.lesson?.id!==next.lesson?.id)classroomSupplements.clear();state=next;if(previousUser!==state.profile?.id){
+function render(next,{reloadAvatar=false}={}){
+ // A delayed HTTP response must not replace a newer classroom event.
+ if(next.stateSequence<state.stateSequence)return;
+ const previousUser=state.profile?.id,previousDeck=state.lesson?.presentationId;if(previousUser!==next.profile?.id||state.lesson?.id!==next.lesson?.id)classroomSupplements.clear();state=next;if(previousUser!==state.profile?.id){
  checkinResults.clear();checkinNotices.clear();
  profileRequest=null;profileRetryAt=0;lastProfileRead=Date.now();
  homeworkJobsApplied=++homeworkJobsRequest;homeworkScheduledStart=false;
@@ -283,7 +286,7 @@ function render(next,{reloadAvatar=false}={}){const previousUser=state.profile?.
    classroomProblemId=null;knownPublications.clear();page=0;problemVersion='';slideVersion='';drafts.clear();
   }
   lastLesson=room.id;
-  renderRoomConnection(state.connection);
+  renderRoomConnection(liveEventsReady?state.connection:'reconnecting');
   $('#room-name').textContent=room.name||activeLessons.find(lesson=>lesson.id===room.id)?.name||'课堂';
   const pkey=JSON.stringify([room.presentations,room.presentationId]);if($('#presentations').dataset.version!==pkey){$('#presentations').innerHTML=(room.presentations.length?room.presentations:[{id:'',title:'等待老师课件'}]).map(x=>`<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('');$('#presentations').value=room.presentationId;$('#presentations').dataset.version=pkey;$('#presentations').disabled=!room.presentations.length;window.syncSelects?.();}
   if(settings.followTeacher&&(!room.teacherPresentationId||room.teacherPresentationId===room.presentationId))page=room.teacherPage||0;else if(previousDeck!==room.presentationId)page=0;$('#follow').checked=!!settings.followTeacher;renderClassroomMessages();renderSlides();renderProblems();renderClassroomAI();queueAI();
@@ -304,7 +307,8 @@ slideDownload.onclick=async()=>{
  finally{slideDownloading=false;slideDownload.textContent='下载 PDF';renderSlides();}
 };
 function renderRoomConnection(connection){
- const label={connected:'实时连接正常',connecting:'正在连接课堂','missing-token':'课堂连接失败',reconnecting:'课堂连接中断，正在重连'}[connection]||'实时连接已断开';
+ const label={'reconnect-exhausted':'实时连接已中断，可重新连接',connected:'实时连接正常',connecting:'正在连接课堂','missing-token':'课堂连接失败',reconnecting:'课堂连接中断，正在重连'}[connection]||'实时连接已断开';
+ $('#room-reconnect').hidden=connection!=='reconnect-exhausted';
  const marker=$('#room-status');
  marker.dataset.connected=String(connection==='connected');
  marker.title=label;
@@ -864,13 +868,13 @@ async function enter(id,{automatic=false}={}){
  if(automatic&&(leavingLesson||manuallyLeftLessons.has(String(id))))return;
  const owner=state.profile?.id;
  const work=(async()=>{
-  const result=await api('/enter',{id});
-  if(owner!==state.profile?.id)return;
+  const result=await api('/enter',{id,owner});
+  if(owner!==state.profile?.id||result.stateSequence<state.stateSequence&&state.lesson?.id!==String(id))return;
   classroomScanRequired.delete(String(id));
   classroomEntryErrors.delete(String(id));
   if(result.lesson?.confirmed)reportCheckin(String(id),null,{name:result.lesson.name});
   if(!automatic){manuallyLeftLessons.delete(String(id));persistManualExits();}
-  render({...state,lesson:result.lesson});
+  render({...state,...result});
   if($('#classroom').classList?.contains('hidden'))tab('classroom');
  })();
  enteringRoom={id,promise:work};
@@ -1013,6 +1017,17 @@ async function leaveClassroom(){
   await refresh();
  }finally{leavingLesson=false;}
 }
+$('#room-reconnect').onclick=async()=>{
+ const button=$('#room-reconnect'),id=state.lesson?.id,owner=state.profile?.id;
+ if(button.disabled||!id||!owner||leavingLesson||enteringRoom||!liveEventsReady||state.connection!=='reconnect-exhausted')return;
+ button.disabled=true;
+ try{
+  const next=await api('/room/refresh',{id,owner});
+  if(state.profile?.id===owner&&state.lesson?.id===id)render(next);
+ }catch(error){
+  if(state.profile?.id===owner&&state.lesson?.id===id)toast(error.message);
+ }finally{button.disabled=false;}
+};
 $('#leave').onclick=task(async()=>{
  const button=$('#leave');
  button.disabled=true;button.setAttribute('aria-busy','true');
@@ -1056,8 +1071,9 @@ async function start(){
  events.addEventListener('homework',e=>{const n=JSON.parse(e.data);toast(n.message);loadHomeworkJobs().catch(()=>{});});
  events.addEventListener('state',e=>{
   const next=JSON.parse(e.data);
+  const returning=!liveEventsReady;
   liveEventsReady=true;
-  render(next);
+  render(returning&&next.stateSequence<state.stateSequence?state:next);
  });
  events.addEventListener('notice',e=>{const n=JSON.parse(e.data);toast(n.title+' '+n.message);});
  events.onopen=()=>{speechUI.refresh().catch(()=>{});};
@@ -1791,6 +1807,7 @@ function closeHomeworkDetails(){
  }
  const id=planItem?.id;
  confirmPaper=confirmStart=null;
+ planBusy=planGenerating=planCancelling=false;planRequestAt=0;
  const revision=++planRevision;
  homeworkPreviewRequest?.abort();
  homeworkOpening?.controller.abort();
@@ -1866,9 +1883,10 @@ async function requestHomeworkExplanation(){
  const item=planItem,revision=planRevision,owner=state.profile?.id;
  if(!owner)return;
  planBusy=true;planRequestAt=Date.now();planRequestError='';showHomeworkJob();
+ pendingPlanRequests++;
  try{await api('/homework/explanation',{id:item.id,owner,historical:planHistorical},{signal:AbortSignal.timeout(50000)});await loadHomeworkJobs();}
  catch(error){if(planRevision===revision)planRequestError=error.name==='TimeoutError'?'定位作业超时，可重试解析':error.message;}
- finally{if(planRevision===revision){planBusy=false;planRequestAt=0;showHomeworkJob();}}
+ finally{pendingPlanRequests--;if(planRevision===revision){planBusy=false;planRequestAt=0;showHomeworkJob();}}
 }
 
 function homeworkPrimaryAction(item,job,{historical=false,previewStatus,preview}={}){
@@ -2104,7 +2122,9 @@ $('#homework-overwrite-keep').onclick=$('#homework-overwrite-close').onclick=()=
 $('#homework-overwrite-dialog').addEventListener('cancel',event=>{event.preventDefault();finishOverwrite();});
 window.pojingMotion.attachOutsideDismiss($('#homework-overwrite-dialog'),()=>finishOverwrite());
 $('#homework-plan-dialog').addEventListener('close',()=>{if(!$('#homework-plan-dialog').open)finishOverwrite();});
-let planActionLabel='',planGenerating=false;
+// Closing a paper drops its view flags. Requests can outlive that view and
+// still block an update restart until the final response has been processed.
+let planActionLabel='',planGenerating=false,pendingPlanRequests=0;
 async function runPaperAction(action,entries,options={}){
  const item=planItem,owner=state.profile?.id,revision=planRevision;
  if(!item||planBusy||planCancelling||homeworkOpening||planHistorical)return;
@@ -2134,6 +2154,7 @@ async function runPaperAction(action,entries,options={}){
  planGenerating=action==='generate';
  planActionLabel=({adopt:'正在接管答题',begin:'正在开始作答',generate:'模型生成答案中',retry:job?.startUnconfirmed?'正在核对开卷状态':'正在重试',submit:'正在提交试卷'})[action];
  showHomeworkJob();
+ pendingPlanRequests++;
  try{
   const input={id:item.id,owner};
    if(retrySave)input.revision=job.paperRevision;
@@ -2156,6 +2177,7 @@ async function runPaperAction(action,entries,options={}){
   if(revision===planRevision)planRequestError=error.message;
   if(owner===state.profile?.id)await loadHomeworkJobs({local:true}).catch(()=>{});
  }finally{
+  pendingPlanRequests--;
   if(revision===planRevision){
    planBusy=planGenerating=false;planRequestAt=0;showHomeworkJob();
    if(action==='adopt'&&!unlock&&acquired&&acquired.paperRevision===homeworkJobFor(item)?.paperRevision)offerOverwrite(item,acquired);
@@ -2206,9 +2228,10 @@ $('#homework-plan-cancel').onclick=async()=>{
  const revision=planRevision;
  confirmPaper=confirmStart=null;
  planCancelling=true;planRequestError='';showHomeworkJob();
+ pendingPlanRequests++;
  try{await api('/homework/cancel',{id:item.id,owner});await loadHomeworkJobs();}
  catch(error){if(revision===planRevision)planRequestError=error.message;}
- finally{if(revision===planRevision){planCancelling=false;showHomeworkJob();}}
+ finally{pendingPlanRequests--;if(revision===planRevision){planCancelling=false;showHomeworkJob();}}
 };
 let lastHomeworkJobsPoll=0,homeworkJobsPolling=false;
 function updateHomeworkClocks(){
@@ -3059,7 +3082,7 @@ $('#chat-capture-slide').onclick=task(()=>addChatAttachments(async append=>{
 function canPromptUpdate(){
  return updateCanPrompt&&!loggingOut&&!state.lesson&&!enteringRoom&&!leavingLesson&&!slideDownloading&&!speechUI.isBusy()&&
   !chatState.busy&&!chatState.loading&&!chatAttaching&&!chatComposing&&
-  !homeworkScheduledStart&&!homeworkOpening&&!planBusy&&!planCancelling&&!planGenerating&&$('#official-page').classList.contains('hidden')&&
+  !homeworkScheduledStart&&!homeworkOpening&&!pendingPlanRequests&&$('#official-page').classList.contains('hidden')&&
   !homeworkJobs.some(job=>activeHomeworkStates.has(job.status)||job.reviewPending||
    job.status!=='submitted'&&(job.interactive||job.retryAt||job.submitAt));
 }
@@ -3299,6 +3322,11 @@ const interactionToggle=$('#interaction-toggle'), interactionPanel=$('#room-inte
 let interactionPinned=false,interactionClose;
 function setRoomInteraction(visible){
  clearTimeout(interactionClose);
+ // The interaction panel can cover the room header, and fullscreen hides it.
+ // Keep one retry control in the visible header, including at high DPI.
+ const retry=$('#room-reconnect');
+ const header=visible?interactionPanel.querySelector('.section-heading'):$('.room-top');
+ if(retry.parentElement!==header)header.append(retry);
  interactionToggle.setAttribute('aria-expanded',String(visible));
  interactionPanel.inert=!visible;
  interactionPanel.classList.toggle('is-open',visible);

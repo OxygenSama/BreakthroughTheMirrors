@@ -48,6 +48,7 @@
 <div class="room-top">
 <button id="leave" class="back-button" type="button" aria-label="退出课堂" title="退出课堂"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 4-4 4 4 4"/></svg></button>
 <span id="room-status" role="status" aria-label="课堂未连接" title="课堂未连接"></span><h2 id="room-name">课堂</h2>
+<button id="room-reconnect" type="button" class="secondary" hidden>重新连接</button>
 </div>
 <div class="workspace">
 <div class="slides-panel">
@@ -152,7 +153,7 @@
 </div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span id="about-version">0.2.235</span></div>
+<h2>关于破镜</h2><span id="about-version">0.2.236</span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -177,6 +178,11 @@
 </details>
 <details>
 <summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.236</h3></div>
+<p>课堂断线时自动重连，连续五次失败后可手动重新连接。保留弹幕草稿，重连时不会补发消息。</p>
+<p>手动答题时取消生成可继续编辑。更新重启会等待作业操作结束，关闭详情不再导致重启一直不可用。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.235</h3></div>
 <p>查询 Python 标准库时，参考链接可直接定位到对应函数。指定版本后只采用与版本相符的文档。</p>
