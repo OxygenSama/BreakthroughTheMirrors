@@ -125,3 +125,25 @@ test('in-flight calls and throttling prevent duplicate requests without repeated
  assert.deepEqual(await searchConcept(query,null,settings),[]);
  assert.equal(calls,1);
 });
+test('similar vector operations are distinguished before selecting one reference, then filtered with the full query',async()=>{
+ const q='向量点积 夹角 余弦 公式';
+ const topic={...page,title:'点积',extract:'向量的点积可以通过两向量长度与夹角余弦计算。公式也可由投影推导。'};
+ for(const item of [topic,{...topic,title:'叉积'},{...topic,extract:'点积这个条目正在编写中。'}]){
+  const calls=[];
+  const fetcher=engines(url=>{calls.push(url.searchParams.get('gsrsearch'));return packet(item);});
+  if(item===topic){
+   const result=await search(q,{fetcher});
+   assert.equal(result.query,q);
+   assert.equal(result.sources[0].title,topic.title);
+  }else await assert.rejects(search(q,{fetcher}));
+  assert.deepEqual(calls,['点积']);
+ }
+});
+test('a quoted or comparative vector query keeps its terms together',async()=>{
+ for(const query of ['"dot product" vectors cosine angle','dot product cross product vector angle','dot product vectors cosine angle']){
+  const queries=[];
+  const fetcher=engines(url=>{queries.push(url.searchParams.get('gsrsearch'));return packet({...page,title:'Dot product',extract:'A dot product of vectors uses the cosine of the angle.'});});
+  await search(query,{fetcher}).catch(()=>{});
+  assert.deepEqual(queries,[query.startsWith('dot product vectors')?'dot product':query]);
+ }
+});

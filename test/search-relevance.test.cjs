@@ -84,6 +84,8 @@ test('empty searches expose an actionable tool error and normalized repeated req
   request:async messages=>{
    if(!n++)return {reply:'',toolCalls:[call('one','test'),call('two','guide 2026'),call('three','GUIDE    ２０２６')]};
    assert.match(messages.at(-3).content,/没有获得本次检索结果/);
+   assert.match(messages.at(-3).content,/保留主体和关键限定词/);
+   assert.match(messages.at(-3).content,/不可放宽用户指定的来源和版本/);
    assert.equal(messages.at(-1).content,messages.at(-2).content);
    return {reply:'ok'};
   }});
