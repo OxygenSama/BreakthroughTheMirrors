@@ -65,7 +65,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  let streaming=0;
  const canRestart=()=>require('./lib/restart-guard.cjs').canRestart({
   lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
-  jobs:homeworkRunner.status(),speech:speechDeployment.status()
+  jobs:homeworkRunner.status(),scheduledStart:homeworkRunner.hasScheduledStart(),speech:speechDeployment.status()
  });
  function lessonAnswers(source,id){
   const owner=source.profile?.id,epoch=source.epoch;
@@ -252,7 +252,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       else await homeworkRunner.syncCompleted();
      }
      if(source.profile?.id!==owner||source.epoch!==epoch)return json(res,409,{error:'账号已切换'});
-     return json(res,200,{jobs:homeworkRunner.status()});
+     return json(res,200,{jobs:homeworkRunner.status(),scheduledStart:homeworkRunner.hasScheduledStart()});
     }
     if(req.method==='GET'&&url.pathname==='/api/notifications/detail'){
      return json(res,200,await active.courseNoticeDetail(url.searchParams.get('id')||'',url.searchParams.get('title')||''));
@@ -374,7 +374,11 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/ai/select':syncAccount();result=connections.current().select(input.id);onAIConfig(connections.save());break;
       case '/api/login/qr':cancelRestore();lastVerifiedOwner=null;selectLoginOrigin(input.rainOrigin);result=await active.qr();break;
       case '/api/session/check':{if(!sessionRestore.pending&&!active.profile&&!lastVerifiedOwner)active.requireLogin();const source=active,owner=source.profile?.id||lastVerifiedOwner,epoch=source.epoch;try{try{result=active.checkSession?await active.checkSession():{profile:await active.loadProfile(),checked:true};}catch(error){if(error.code!==401||!await recoverOfficial(source,owner,epoch))throw error;result={profile:source.profile,checked:true,credentialsUpdated:true,recoveredFromOfficial:true};}sessionRestore.pending=false;clearTimeout(restoreTimer);persistSession();}catch(error){if(!active.profile)emit('state',state());throw error;}break;}
-      case '/api/logout':cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;
+      case '/api/logout':
+       if(input.owner!==undefined&&(input.owner!==requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch)){
+        return json(res,409,{error:'账号已切换，请重新确认退出登录'});
+       }
+       cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;
       case '/api/enter':await active.enter(String(input.id??''));result={lesson:publicLesson()};break;
       case '/api/checkin':await active.checkin(String(input.id??''));result={accepted:true};break;
       case '/api/room/refresh':{if(!active.lesson||active.lesson.id!==String(input.id))throw new PlatformError('当前课堂已切换');const source=active,lesson=source.lesson;await source.refreshClassroom();if(source.lesson!==lesson)throw new PlatformError('当前课堂已切换');result={lesson:publicLesson()};break;}

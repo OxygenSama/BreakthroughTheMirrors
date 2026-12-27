@@ -15,6 +15,13 @@ test('grades scheduled for later are not exposed early',()=>{
  const item=applyExamCover({locked:false},{},{show_score:true,show_score_time:9000,server_time:3000,result:{status:2,score:8,score_finish:false},total_score:10},{timestamp,now:3000000});
  assert.equal(item.score,null);assert.equal(item.statusLabel,'待批阅');
 });
+test('a delayed cover cannot undo progress or completion already confirmed by the course',()=>{
+ const apply=(item,status)=>applyExamCover(item,{}, {result:{status}},{timestamp});
+ assert.equal(apply({status:'in-progress'},0).status,'in-progress');
+ assert.equal(apply({status:'in-progress'},2).status,'submitted');
+ assert.equal(apply({completed:true},0).status,'submitted');
+ assert.equal(apply({status:'submitted'},1).completed,true);
+});
 function fixture(){
  const calls=[],p={profile:{id:'7'},epoch:0,requireLogin(){assert(this.profile);},async request(url,options={}){
   calls.push(url);assert.equal(options.method,undefined,'history must use read-only requests');

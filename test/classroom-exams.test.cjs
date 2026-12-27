@@ -1,5 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const withCredentials=require('./fixtures/credential-url.cjs');
+const {createHomeworkDiscovery}=require('../lib/homework-discovery.cjs');
 const {createClassroomExams,parseClassroomExamUrl}=require('../lib/classroom-exams.cjs'),{createHomeworkService}=require('../lib/homework.cjs'),{ExamClient}=require('../lib/exam-client.cjs'),{activityPath}=require('../electron/course-route.cjs');
 function fixture(){let activityRows=[{type:5,courseware_id:'101',title:'课堂试卷',create_time:1000},{type:4,courseware_id:'999',title:'课堂投票'}];const calls=[],p={profile:{id:'7'},epoch:0,requireLogin(){assert(this.profile);},async request(route,options={}){calls.push(route);assert(!options.method||options.method==='GET');let data;if(route.includes('/courses/list'))data={list:[{classroom_id:42,course:{name:'课程'}}]};else if(route.includes('/classrooms/'))data={sku_id:9,course_sign:'sign'};else if(route.includes('/logs/learn/'))data={activities:activityRows,has_more:false};else if(route.includes('/todo_list/'))data={result:[]};else if(route.includes('/v/exam/cover')){const id=new URL(route,'https://example.com').searchParams.get('exam_id');data={classroom_id:42,title:id==='102'?'课堂正在发布的试卷':'课堂试卷',deadline:0,start_time:1000,result:{status:id==='103'?2:0},problem_count:2,total_score:2,limit:0,show_perm:true};}else if(route.includes('/course/chapter'))data={course_chapter:[]};else if(route.includes('/course/schedule'))data={leaf_schedules:{}};else throw Error('unexpected request '+route);return {body:{success:true,data},status:200};}};return {p,calls,setRows:rows=>activityRows=rows};}
 test('only official student exam URLs can be captured',()=>{assert.deepEqual(parseClassroomExamUrl('https://changjiang.yuketang.cn/v2/web/exam/42/102?lesson=1&refresh=2'),{courseId:'42',examId:'102'});for(const url of ['https://evil.example/v2/web/exam/42/102','https://changjiang.yuketang.cn/v2/web/exam/42/102?leaf_id=3','https://changjiang.yuketang.cn/teacher/exam/42/102',withCredentials('https://changjiang.yuketang.cn/v2/web/exam/42/102')])assert.equal(parseClassroomExamUrl(url),null);});
@@ -63,6 +64,49 @@ test('an undated local observation remains distinct even when its exam cover can
  assert.equal(official.items[0].title,'官方日志中的试卷');
  assert.equal(official.items[0].publishedAt,1100000);
  assert.equal(official.items[0].observedOnly,undefined);
+});
+test('only the matching exam activity can date an otherwise newly opened classroom paper before login',async()=>{
+ const login=2_000_000_000_000,older=login-5000,opening=login+1000;
+ const f=fixture(),request=f.p.request,service=createHomeworkService();
+ let now=login;
+ const discovery=createHomeworkDiscovery({now:()=>now,resolvePolicy:()=>({autoStart:true,startDelayMs:0})});
+ discovery.begin('7');
+ f.p.request=async(route,options)=>{
+  const response=await request(route,options);
+  if(route.includes('/v/exam/cover')){
+   const id=new URL(route,'https://fixture.invalid').searchParams.get('exam_id');
+   const cover=response.body.data;
+   cover.create_time=older;
+   cover.start_time=id==='108'?null:opening;
+  }
+  return response;
+ };
+ async function scan(){
+  const result=await service.scan(f.p,{force:true});
+  const coverage=service.coverage(result);
+  const existing=discovery.observe('7',result.items,{coverage});
+  const ready=discovery.candidates('7',result.items).map(({item})=>item.examId);
+  return {items:result.items,existing:existing.sort(),ready:ready.sort()};
+ }
+ f.setRows([]);
+ await scan();
+ now=opening+1000;
+ const exam=(id,extra)=>({type:5,courseware_id:id,...extra});
+ f.setRows([
+  exam('101',{create_time:older/1000}),exam('101'),
+  exam('102',{publish_time:older,create_time:opening}),
+  exam('104',{publish_time:opening,create_time:older}),
+  exam('105'),{type:14,courseware_id:'105',create_time:older},
+  exam('106',{classroom_id:43,create_time:older}),exam('106',{classroom_id:42,create_time:opening}),
+  exam('107',{create_time:null}),exam('108')
+ ]);
+ const result=await scan();
+ assert.equal(result.items.find(item=>item.examId==='101').publishedAt,opening);
+ assert.equal(result.items.find(item=>item.examId==='108').publishedAt,null);
+ assert.deepEqual(result.existing,['42:exam:101','42:exam:102']);
+ assert.deepEqual(result.ready,['104','105','106','107','108']);
+ f.setRows([exam('101'),exam('102')]);
+ assert.deepEqual((await scan()).existing,result.existing);
 });
 test('foreign courses are rejected before fetching an exam cover',async()=>{const f=fixture(),source=createClassroomExams();await assert.rejects(source.observe(f.p,'https://changjiang.yuketang.cn/v2/web/exam/999/102'),/不属于/);assert(!f.calls.some(x=>x.includes('/v/exam/cover')));});
 test('pending list, history and the native viewer use direct exam identities rather than LMS leaf IDs',async()=>{const f=fixture(),source=createClassroomExams(),service=createHomeworkService({classroomExams:source});await service.observeExam(f.p,'https://changjiang.yuketang.cn/v2/web/exam/42/102?lesson=1');const result=await service.scan(f.p);assert.equal(result.items.length,2);const item=result.items.find(x=>x.examId==='102'),target=await service.target(f.p,item.id);assert.equal(activityPath('42',target.activity),'/v2/web/exam/42/102?lesson=1');const client=new ExamClient(f.p,item);await assert.rejects(client.prepare(),/官方页面开始/);assert(!f.calls.some(x=>/leaf_info|gen_token|start_paper/.test(x)));const history=await service.history(f.p);assert(!history.items.some(x=>x.examId==='102'));});

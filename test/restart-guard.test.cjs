@@ -6,7 +6,7 @@ const {canRestart} = require('../lib/restart-guard.cjs');
 const {createRestart} = require('../electron/restart.cjs');
 
 test('a live classroom, pending paper, listening deployment or response defers restarts', () => {
-  for (const busy of [{lesson:{}}, {pendingAnswers:1}, {streaming:1}, {speech:{phase:'deploying'}}, {speech:{required:true}}]) {
+  for (const busy of [{lesson:{}}, {scheduledStart:true}, {pendingAnswers:1}, {streaming:1}, {speech:{phase:'deploying'}}, {speech:{required:true}}]) {
     assert(!canRestart({jobs:[], ...busy}));
   }
   for (const status of ['checking','starting','active','preparing','answering','saving','waiting','submitting','review']) {

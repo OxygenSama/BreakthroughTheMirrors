@@ -238,6 +238,8 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 }
 #api-model-editor:focus-within { border-color: var(--focus); }
 #api-model-editor:has(input[aria-invalid=true]) { border-color: var(--danger); }
+#api-model-editor:has(input:disabled) { opacity: var(--disabled-opacity); }
+#api-model-editor :disabled { opacity: 1; }
 #api-model-tags { display: contents; }
 #api-model-editor input { flex: 1 1 5em; min-height: 29px; min-width: min(5em,100%); padding: 2px 4px; border: 0; background: transparent; }
 .model-tag {

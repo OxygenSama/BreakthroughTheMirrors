@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHomeworkDiscovery } = require('../lib/homework-discovery.cjs');
-const { createHomeworkService } = require('../lib/homework.cjs');
+const { createHomeworkService, mergeActivities } = require('../lib/homework.cjs');
 const { resolveHomeworkPolicy } = require('../public/ai-policy.js');
 
 function classroomPaper(courseId, examId) {
@@ -15,7 +15,7 @@ function fixture(courseIds, autoStart = 'on') {
   const owner = '7';
   const todo = new Map();
   const classroom = new Map();
-  const failedTodo = new Set();
+  const failedTodo = new Set(), unavailableCovers = new Set();
   const incompleteClassroom = new Set();
   const policies = Object.fromEntries(courseIds.map(id => [
     id, { autoStart, generate: 'on', submit: 'off' },
@@ -49,9 +49,12 @@ function fixture(courseIds, autoStart = 'on') {
       if (leafMatch) {
         const [, courseId, leafId] = leafMatch;
         const leaf = todo.get(courseId).find(item => String(item.leaf_id) === leafId);
-        return result({ content_info: { leaf_type_id: leaf.leaf_type_id } });
+        return result({ content_info: { leaf_type_id: leaf.detail_resource || leaf.leaf_type_id } });
       }
-      if (pathname === '/v/exam/cover') return result({ result: { status: 0 } });
+      if (pathname === '/v/exam/cover') {
+        if (unavailableCovers.has(new URL(route,'https://fixture.invalid').searchParams.get('exam_id'))) throw Error('Cover unavailable');
+        return result({ result: { status: 0 } });
+      }
       assert.fail('Unexpected fixture request ' + route);
     },
   };
@@ -68,7 +71,7 @@ function fixture(courseIds, autoStart = 'on') {
     },
   });
   return {
-    todo, classroom, failedTodo, incompleteClassroom, discovery, owner,
+    todo, classroom, failedTodo, incompleteClassroom, discovery, owner, unavailableCovers,
     advance(ms) { clock += ms; },
     async scan() {
       const list = await service.scan(platform, { force: true });
@@ -198,5 +201,86 @@ test('a merged row cannot bypass a failed course login scan using a successful c
   assert.deepEqual(recovered.existingIds, [exam.id]);
   assert.deepEqual(recovered.readyIds, []);
   f.classroom.set('42', [exam, classroomPaper('42', '82')]);
+  assert.deepEqual((await f.scan()).readyIds, ['42:exam:82']);
+});
+
+test('an exam identity learned before a failed cover request survives a change of source',async()=>{
+ const f=fixture(['42']);
+ f.todo.set('42',[{leaf_id:5,type:5,detail_resource:98}]);
+ f.unavailableCovers.add('98');
+ const login=await f.scan();
+ assert.deepEqual(login.existingIds,['42:5']);
+ assert.equal(login.detailFailures,1);
+ f.todo.clear();
+ f.classroom.set('42',[classroomPaper('42','98'),classroomPaper('42','99')]);
+ const next=await f.scan();
+ assert.deepEqual(next.existingIds,['42:exam:98']);
+ assert.deepEqual(next.readyIds,['42:exam:99']);
+});
+
+test('duplicate course rows retain pre-login publication and progress, even with missing values in the last row',async()=>{
+ const f=fixture(['42']);
+ await f.scan();
+ const before=Date.UTC(2026,0,4),after=Date.UTC(2026,0,6);
+ f.advance(2*86400000);
+ f.todo.set('42',[
+  {leaf_id:71,leaf_type_id:91,type:5,publish_time:before},
+  {leaf_id:71,leaf_type_id:91,type:5,publish_time:after},
+  {leaf_id:72,leaf_type_id:92,type:5,is_started:1},
+  {leaf_id:72,leaf_type_id:92,type:5},
+  {leaf_id:73,leaf_type_id:93,type:5,result:{status:2}},
+  {leaf_id:74,leaf_type_id:94,type:5,is_completed:'1'},
+  {leaf_id:75,leaf_type_id:95,type:5,publish_time:after}
+ ]);
+ const next=await f.scan();
+ assert.deepEqual(next.existingIds,['42:71']);
+ assert.equal(next.items.find(x=>x.id==='42:72').status,'in-progress');
+ assert.deepEqual(next.items.map(x=>x.id),['42:71','42:72','42:75']);
+ assert.deepEqual(next.readyIds,['42:75']);
+});
+
+test('student work in progress survives a stale unopened cover and classroom merge', async () => {
+  const f = fixture(['42']);
+  await f.scan();
+  f.todo.set('42', [
+    { leaf_id: 31, leaf_type_id: 81, type: 5, is_started: true },
+    { leaf_id: 32, leaf_type_id: 82, type: 5, result: { status: 1 } },
+    { leaf_id: 33, leaf_type_id: 83, type: 5 },
+  ]);
+  f.classroom.set('42', [classroomPaper('42', '82')]);
+  const result = await f.scan();
+  assert.deepEqual(result.readyIds, ['42:33']);
+  for (const id of ['42:31', '42:exam:82']) {
+    const paper = result.items.find(item => item.id === id);
+    assert.equal(paper.status, 'in-progress');
+    assert.equal(paper.statusLabel, '进行中');
+  }
+});
+
+test('merging duplicate exams always keeps completion ahead of progress, independent of row order', () => {
+  const classroom = classroomPaper('42', '81');
+  const course = { id: '42:31', courseId: '42', resourceId: '81', type: 5, status: 'in-progress' };
+  for (const reverse of [false, true]) {
+    const merge = (a, b) => mergeActivities(reverse ? [b, a] : [a, b])[0];
+    assert.equal(merge(classroom, course).status, 'in-progress');
+    assert.equal(merge({ ...classroom, completed: true }, course).status, 'submitted');
+    const finished = merge(classroom, { ...course, status: 'submitted' });
+    assert.equal(finished.completed, true);
+    assert.equal(finished.status, 'submitted');
+    assert.equal(finished.id, classroom.id);
+  }
+});
+
+test('completion from the course prevents a stale classroom row from starting now or on a later scan', async () => {
+  const f = fixture(['42']);
+  await f.scan();
+  const finished = { leaf_id: 31, leaf_type_id: 81, type: 5, is_completed: true };
+  f.todo.set('42', [finished, { ...finished, is_completed: false }]);
+  f.classroom.set('42', [classroomPaper('42', '81')]);
+  const merged = await f.scan();
+  assert.deepEqual(merged.items, []);
+  assert.deepEqual(merged.existingIds, []);
+  f.todo.clear();
+  f.classroom.set('42', [classroomPaper('42', '81'), classroomPaper('42', '82')]);
   assert.deepEqual((await f.scan()).readyIds, ['42:exam:82']);
 });

@@ -127,6 +127,9 @@ test('same-account login leaves the backlog untouched and applies current automa
   };
 
   assert.equal(bootstrap.profile.id, owner);
+  const stale=await fetch(origin+'/api/logout',{headers,method:'POST',body:JSON.stringify({owner:'stale'})});
+  assert.equal(stale.status,409);
+  assert.equal(platform.profile.id,owner);
   expectIds((await request('/homework?refresh=1')).existingIds, leaves);
   await request('/logout', 'POST');
   leaves.push(12);
@@ -138,7 +141,9 @@ test('same-account login leaves the backlog untouched and applies current automa
   expectIds(baseline.items.map(entry => entry.id), leaves);
   expectIds(baseline.existingIds, leaves);
   await wait(1100);
-  const { jobs } = await request('/homework/jobs');
+  const { jobs, scheduledStart } = await request('/homework/jobs');
+  assert.equal(scheduledStart, false);
+  assert.equal(app.canRestart(), true);
   expectIds(jobs.map(job => job.id), [9, 10]);
   for (const job of jobs) {
     assert.equal(job.submitAt, undefined);
@@ -155,6 +160,8 @@ test('same-account login leaves the backlog untouched and applies current automa
   assert.ok(updated.items.some(entry => entry.id === id(13)));
   assert.ok(updated.items.some(entry => entry.id === id(14)));
   expectIds(updated.existingIds, [9, 10, 11, 12, 14]);
+  assert.equal((await request('/homework/jobs?local=1')).scheduledStart, true);
+  assert.equal(app.canRestart(), false);
   await wait(1100);
   assert.deepEqual(activity, []);
 
@@ -167,6 +174,8 @@ test('same-account login leaves the backlog untouched and applies current automa
     await wait(30);
   } while (Date.now() < timeout);
   assert.equal(detected?.status, 'external', detected?.message);
+  assert.equal((await request('/homework/jobs?local=1')).scheduledStart, false);
+  assert.equal(app.canRestart(), true);
   assert.deepEqual(activity, [
     { method: 'GET', pathname: '/edu_admin/leaf_level_info/' },
     { method: 'GET', pathname: '/v2/api/web/quiz/user_quiz_status' },

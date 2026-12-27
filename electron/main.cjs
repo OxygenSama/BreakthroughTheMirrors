@@ -11,6 +11,20 @@ let local,window,tray,updates,glassController,official,log,settingsStore,remembe
 function readSystemDark(){try{return /AppsUseLightTheme\s+REG_DWORD\s+0x0/.test(require('node:child_process').execFileSync('reg.exe',['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize','/v','AppsUseLightTheme'],{encoding:'utf8',windowsHide:true}));}catch{return nativeTheme.shouldUseDarkColors;}}
 function restoreWindow(){window?.setSkipTaskbar(false);if(window?.isMinimized())window.restore();window?.show();window?.focus();}
 function sendToTray(){window?.setSkipTaskbar(true);window?.hide();}
+let desktopLoaded=false;
+const quitGuard=require('./quit-guard.cjs').createQuitGuard({
+ getWindow:()=>desktopLoaded?window:null,
+ quit:()=>app.quit(),
+ async confirmDiscard(target){
+  restoreWindow();
+  const result=await dialog.showMessageBox(target,{
+   type:'warning',title:'退出破镜',message:'对话草稿尚未保存',
+   detail:'请先完成输入并检查保存状态。现在退出可能丢失最近输入的内容。',
+   buttons:['返回检查','仍然退出'],defaultId:0,cancelId:0,noLink:true
+  });
+  return result.response===1;
+ }
+});
 app.on('second-instance',(_event,args)=>{if(!args.includes('--autostart'))restoreWindow();});
 app.whenReady().then(async()=>{
  log=createLogger({rootDir:settingsDirectory,version:require('../package.json').version});
@@ -51,7 +65,6 @@ app.whenReady().then(async()=>{
  ipcMain.handle('window-control',(_event,action)=>{
   log.write('window.control',{action});
   if(action==='quit'){
-   quitting=true;
    app.quit();
   }else if(action==='minimize'){
    window.setSkipTaskbar(false);
@@ -70,7 +83,7 @@ app.whenReady().then(async()=>{
   desktopPrefs.closePromptSeen=true;
   settingsStore.setDesktop(desktopPrefs);
   settingsStore.flush();
-  if(desktopPrefs.closeAction==='quit'){quitting=true;app.quit();}
+  if(desktopPrefs.closeAction==='quit')app.quit();
   else sendToTray();
  });
  const vault=require('../lib/credential-store.cjs').createCredentialStore({helper:installed?path.join(process.resourcesPath,'app.asar.unpacked/electron/vault.exe'):path.join(require('../lib/runtime.cjs').base,'electron','vault.exe'),legacyProfiles:storageRoots,legacyDecrypt:buffer=>safeStorage.decryptString(buffer)});
@@ -126,7 +139,7 @@ app.whenReady().then(async()=>{
  const observedExamFile=path.join(settingsDirectory,'observed-classroom-exams.enc');
  const homeworkFile=path.join(settingsDirectory,'homework-jobs.enc'),discoveryFile=path.join(settingsDirectory,'homework-discovery.enc');
  const speechCacheFile=path.join(settingsDirectory,'speech-transcripts.enc'),speechCache=vault.load(speechCacheFile)||{};
- const speech=require('../lib/speech.cjs').createSpeech({directory:path.join(settingsDirectory,'speech-runtime'),cache:{scope:()=>local?.state().profile?.id||'',get:key=>speechCache[key],set:(key,text)=>{speechCache[key]=text;vault.save(speechCacheFile,speechCache);}}});
+ const speech=require('../lib/speech.cjs').createSpeech({decodeAudio:require('./audio-decoder.cjs').decodeAudio,directory:path.join(settingsDirectory,'speech-runtime'),cache:{scope:()=>local?.state().profile?.id||'',get:key=>speechCache[key],set:(key,text)=>{speechCache[key]=text;vault.save(speechCacheFile,speechCache);}}});
  const persistHomework=jobs=>{vault.save(homeworkFile,jobs);const owner=local?.state().profile?.id,needed=jobs.some(j=>j.owner===owner&&['starting','preparing','answering','saving','waiting','submitting'].includes(j.status));if(needed&&homeworkPowerBlocker===null)homeworkPowerBlocker=powerSaveBlocker.start('prevent-app-suspension');if(!needed&&homeworkPowerBlocker!==null){powerSaveBlocker.stop(homeworkPowerBlocker);homeworkPowerBlocker=null;}};
  const desktopFetch=(url,options)=>require('electron').net.fetch(String(url),options);
  local=createServer({log,accountAvatar,slideFetch:desktopFetch,publicSourceFetch:desktopFetch,
@@ -196,8 +209,20 @@ app.whenReady().then(async()=>{
  ipcMain.handle('official-open',async(_event,value)=>{const started=Date.now();try{const result=await official.open(value);log.write('course.open',{status:'success',duration_ms:Date.now()-started});return result;}catch(error){log.write('course.open',{status:'failure',duration_ms:Date.now()-started});log.error(error);throw error;}});ipcMain.handle('official-bounds',(_event,value)=>official.resize(value));ipcMain.handle('official-hide',()=>official.hide());ipcMain.handle('official-show',(_event,value)=>{official.show(value);});
  nativeTheme.on('updated',()=>window?.webContents.send('system-theme',nativeTheme.shouldUseDarkColors));
  glassController=createGlassController(window,nativeTheme);
- tray=new Tray(appIcon);tray.setToolTip('破镜');const restart=require('./restart.cjs').createRestart({app,getWindow:()=>window,canRestart:()=>local.canRestart(),flush:()=>settingsStore?.flush(),args:process.argv.slice(1),onError:error=>{log?.error(error);dialog.showErrorBox('无法重新启动','保存当前会话失败，请稍后重试');}});require('./tray-menu.cjs').bindTrayMenu({tray,screen,menu:Menu.buildFromTemplate([{label:'打开破镜',click:restoreWindow},{label:'重新启动',click:async()=>{if((await restart()).error==='busy')dialog.showMessageBox(window,{message:'当前仍有任务，请完成后再重启。'});}},{type:'separator'},{label:'退出破镜',click:()=>{quitting=true;app.quit();}}])});tray.on('double-click',restoreWindow);tray.on('click',restoreWindow);
- window.on('close',event=>{if(quitting)return;event.preventDefault();if(!desktopPrefs.closePromptSeen){window.webContents.send('close-requested');return;}if(desktopPrefs.closeAction==='minimize')sendToTray();else{quitting=true;app.quit();}});
+ tray=new Tray(appIcon);
+ tray.setToolTip('破镜');
+ const restart=require('./restart.cjs').createRestart({
+  app,getWindow:()=>window,canRestart:()=>!quitGuard.busy()&&local.canRestart(),
+  flush:()=>settingsStore?.flush(),args:process.argv.slice(1),quit:quitGuard.finish,
+  onError:error=>{log?.error(error);dialog.showErrorBox('无法重新启动','保存当前会话失败，请稍后重试');}
+ });
+ require('./tray-menu.cjs').bindTrayMenu({tray,screen,menu:Menu.buildFromTemplate([
+  {label:'打开破镜',click:restoreWindow},
+  {label:'重新启动',click:async()=>{if((await restart()).error==='busy')dialog.showMessageBox(window,{message:'当前仍有任务，请完成后再重启。'});}},
+  {type:'separator'},{label:'退出破镜',click:()=>app.quit()}
+ ])});
+ tray.on('double-click',restoreWindow);tray.on('click',restoreWindow);
+ window.on('close',event=>{if(quitting)return;event.preventDefault();if(!desktopPrefs.closePromptSeen){window.webContents.send('close-requested');return;}if(desktopPrefs.closeAction==='minimize')sendToTray();else app.quit();});
  const terms={agreement:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=user_protocol',privacy:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=secret_url'};
  ipcMain.handle('open-terms',(_event,kind)=>{if(!terms[kind])throw Error('链接无效');return require('electron').shell.openExternal(terms[kind]);});
  window.webContents.setWindowOpenHandler(({url})=>{try{const target=new URL(url);if(['https:','http:'].includes(target.protocol)&&!target.username&&!target.password)require('electron').shell.openExternal(target.href).catch(error=>log.error(error));}catch{}return {action:'deny'};});
@@ -210,8 +235,17 @@ app.whenReady().then(async()=>{
   if(!loaded)throw Error('更新页面未能启动，请重新打开破镜以恢复上一版本。');
   updateStore.healthy();
  }
+ desktopLoaded=true;
  updates?.start();log.write('app.ready');if(!process.argv.includes('--autostart')){window.show();window.focus();}window.on('closed',()=>{window=null;app.quit();});
 }).catch(error=>{log?.error(error,{source:'startup'});dialog.showErrorBox('破镜启动失败',error.message);app.quit();});
 process.on('uncaughtExceptionMonitor',error=>log?.error(error,{source:'uncaught'}));
-app.on('before-quit',()=>{updates?.stop();try{rememberWindowSize?.();settingsStore?.flush();}catch(error){log?.error(error);}log?.write('app.quit');quitting=true;local?.server.closeAllConnections();local?.server.close();});
+app.on('before-quit',event=>{
+ if(!quitGuard.beforeQuit(event))return;
+ quitting=true;
+ updates?.stop();
+ try{rememberWindowSize?.();settingsStore?.flush();}catch(error){log?.error(error);}
+ log?.write('app.quit');
+ local?.server.closeAllConnections();
+ local?.server.close();
+});
 }

@@ -3,22 +3,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const {temporaryProfile, runDesktop} = require('./fixtures/desktop.cjs');
 const {generateKeyPairSync} = require('node:crypto');
 const {createUpdateStore} = require('../lib/update-store.cjs');
 const {archive, bundle} = require('../scripts/build-update.cjs');
 const {inspect} = require('../scripts/audit-source.cjs');
 
 test('a signed application starts from ASAR in a separate Windows Electron process', {skip:process.platform !== 'win32'}, async t => {
-  const tmp = fs.realpathSync(os.tmpdir());
-  const profile = fs.mkdtempSync(path.join(tmp, 'app-first-run-'));
-  t.after(() => {
-    if (path.dirname(fs.realpathSync(profile)) === tmp && path.basename(profile).startsWith('app-first-run-')) {
-      fs.rmSync(profile, {recursive:true, force:true, maxRetries:5, retryDelay:150});
-    }
-  });
+  const profile = temporaryProfile(t);
   const root = path.resolve(__dirname, '..');
   const contents = new Map();
   function include(name) {
@@ -39,13 +32,7 @@ test('a signed application starts from ASAR in a separate Windows Electron proce
   const store = createUpdateStore(options);
   store.start();
   store.install(version, bundle(await archive(contents), {...options, key:privateKey, version}));
-  const env = {...process.env, PROJECT_UPDATE_OPTIONS:JSON.stringify(options)};
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawnSync(require('electron'), [
-    path.join(__dirname,'fixtures','check-update.cjs'), '--user-data-dir=' + profile,
-  ], {env, timeout:30000, windowsHide:true, encoding:'utf8'});
-  if (child.error) throw child.error;
-  assert.equal(child.status, 0, child.stderr || child.stdout);
+  runDesktop(profile, 'check-update.cjs', {environment:{PROJECT_UPDATE_OPTIONS:JSON.stringify(options)}});
   const boot = createUpdateStore(options).start();
   assert.equal(boot.version, version);
   assert.equal(boot.trial, false);

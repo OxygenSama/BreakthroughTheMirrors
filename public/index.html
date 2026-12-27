@@ -131,7 +131,7 @@
 <h2>个性化</h2><label class="setting-row">外观模式<select id="appearance-mode" aria-label="外观模式"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
 <div class="setting-row"><span>主题色</span>
 <div class="theme-swatches" role="group" aria-label="主题色"><button type="button" data-theme-color="pink" title="浅粉" aria-label="浅粉"></button><button type="button" data-theme-color="lavender" title="浅紫" aria-label="浅紫"></button><button type="button" data-theme-color="blue" title="浅蓝" aria-label="浅蓝"></button><button type="button" data-theme-color="peach" title="浅杏" aria-label="浅杏"></button></div></div>
-<div class="setting-row"><span id="glass-setting-label">亚克力效果（实验室功能）</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
+<div class="setting-row"><span id="glass-setting-label">亚克力效果</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
 <div class="card connection-card">
 <h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
 </div>
@@ -152,7 +152,7 @@
 </div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span id="about-version">0.2.229</span></div>
+<h2>关于破镜</h2><span id="about-version">0.2.230</span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -177,6 +177,12 @@
 </details>
 <details>
 <summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.230</h3></div>
+<p>自动开始前会复核作业的发布时间、作答状态和最新设置，避免重复开始或接管登录前的作业。</p>
+<p>阅读和听力材料会关联各自的小题，填空题会标明空位。支持常见的 M4A 录音，听力模型可分段续传。</p>
+<p>切换对话时保留各自的文字和附件。退出前检查草稿，正在答题或等待自动开始时推迟更新重启。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.229</h3></div>
 <p>自动更新可在后台安装，完成后再选择重启时间。个性化已移回左栏，界面文字稍微加粗。</p>
@@ -328,6 +334,14 @@
 <div id="profile-details"></div>
 <div class="profile-actions"><button id="profile-logout" class="secondary">退出登录</button></div>
 </div></dialog>
+<dialog id="logout-draft-dialog" aria-labelledby="logout-draft-title" aria-describedby="logout-draft-note">
+<div class="dialog-body">
+<h2 id="logout-draft-title">对话尚未保存</h2>
+<p id="logout-draft-note">现在退出登录，可能会丢失最近输入的文字、附件或正在生成的回复。</p>
+<div class="dialog-actions">
+<button id="logout-draft-confirm" class="secondary" type="button">仍然退出登录</button>
+<button id="logout-draft-back" class="primary" type="button" autofocus>返回检查</button>
+</div></div></dialog>
 <dialog id="speech-dialog" aria-labelledby="speech-title" aria-describedby="speech-description">
 <div class="dialog-body">
 <h2 id="speech-title" tabindex="-1" autofocus>部署听力模型</h2>

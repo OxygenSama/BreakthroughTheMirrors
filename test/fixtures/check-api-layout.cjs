@@ -17,7 +17,14 @@ app.whenReady().then(async()=>{
   tab('settings');
   const card=document.querySelector('.api-card');
   card.style.boxSizing='content-box';
+  const opacity=selector=>Number(getComputedStyle(document.querySelector(selector)).opacity);
+  const fields=()=>({
+   plain:opacity('#ai-form [name=name]'),model:opacity('#api-model-editor'),
+   nested:opacity('#api-model-input'),placeholder:document.querySelector('#api-model-input').placeholder
+  });
+  const disabled=fields();
   document.querySelector('#api-account-controls').disabled=false;
+  const enabled=fields();
   const result=[];
   for(const saved of [false,true]){
    editConnection(saved?{name:'测试',url:'https://example.com/v1',models:['sample-'+ 'v'.repeat(100),'fast'],hasKey:true}:null);
@@ -52,7 +59,8 @@ app.whenReady().then(async()=>{
   const chat=['#chat-new','.chat-main','#chat-input','.chat-context-option','#chat-delete-confirm','#chat-image-close'].map(family);
   const headings=['#chat-welcome h2','#chat-delete-title'].map(family);
   await closeChatMenu(true);
-  return {checks:result,fonts:{ui,title,chat,picker,headings,nav:family('#advanced')}};
+  const weights=['body','.api-field > span','.api-card h2','#chat-input'].map(s=>Number(getComputedStyle(document.querySelector(s)).fontWeight));
+  return {checks:result,fields:{disabled,enabled},fonts:{ui,title,chat,picker,headings,nav:family('#advanced'),weights}};
  })()`);
  fs.writeFileSync(path.join(app.getPath('userData'),'layout.json'),JSON.stringify(checks));
  win.destroy();

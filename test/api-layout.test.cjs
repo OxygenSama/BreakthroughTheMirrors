@@ -3,28 +3,14 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const os=require('node:os');
-const {spawnSync}=require('node:child_process');
+const {temporaryProfile,runDesktop}=require('./fixtures/desktop.cjs');
 
 const windows={skip:process.platform!=='win32'};
 let snapshot;
 test.before(t=>{
   if(windows.skip)return;
-  const root=fs.realpathSync(os.tmpdir());
-  const profile=fs.mkdtempSync(path.join(root,'pojing-form-'));
-  t.after(()=>{
-   if(path.dirname(fs.realpathSync(profile))===root&&path.basename(profile).startsWith('pojing-form-')){
-    fs.rmSync(profile,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-   }
-  });
-  const env={...process.env};
-  delete env.ELECTRON_RUN_AS_NODE;
-  const run=spawnSync(require('electron'),[
-   path.join(__dirname,'fixtures','check-api-layout.cjs'),
-   '--force-device-scale-factor=1.5','--user-data-dir='+profile
-  ],{env,encoding:'utf8',windowsHide:true,timeout:30000});
-  if(run.error)throw run.error;
-  assert.equal(run.status,0,run.stderr||run.stdout);
+  const profile=temporaryProfile(t);
+  runDesktop(profile,'check-api-layout.cjs',{args:['--force-device-scale-factor=1.5']});
   snapshot=JSON.parse(fs.readFileSync(path.join(profile,'layout.json'),'utf8'));
 });
 
@@ -48,10 +34,21 @@ test('Windows API labels stay on one line at 150% DPI, including saved models an
 
 test('Windows chat and detached menus use the chat weight with the same Western text and title faces',windows,()=>{
  const {ui,title,chat,picker,headings,nav}=snapshot.fonts;
+ assert.deepEqual(snapshot.fonts.weights,[430,530,630,430]);
  assert.equal(nav,ui);
  for(const [normal,scoped] of [[ui,[...chat,picker]],[title,headings]]){
   assert.match(normal,/"Source Han Sans CN"/);
   const expected=normal.replace('"Source Han Sans CN"','"Source Han Sans CN Chat"');
   for(const stack of scoped)assert.equal(stack,expected);
  }
+});
+
+test('the model field and other API fields dim once together, retaining the input hint',windows,()=>{
+ const {disabled,enabled}=snapshot.fields;
+ assert.ok(disabled.plain>0&&disabled.plain<1);
+ assert.equal(disabled.model,disabled.plain);
+ assert.equal(disabled.nested,1);
+ assert.equal(enabled.model,1);
+ assert.equal(enabled.plain,1);
+ assert.match(disabled.placeholder,/模型/);
 });

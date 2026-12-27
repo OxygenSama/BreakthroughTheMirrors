@@ -223,11 +223,46 @@ test('logout resets API form fields and selectors instead of retaining the previ
  assert.equal(context.connectionModels.length,0);assert.equal(get('#ai-delete-slot').inert,true);
 });
 
-test('logout opens QR login only after the profile dialog finishes closing',async()=>{
- const calls=[],nodes=new Map;
- const context={api:async path=>{calls.push(path);return {profile:null};},render(){calls.push('render');},autoAttempted:new Set,confirmedLessons:new Set,drafts:new Map,aiAttempted:new Set,$:id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);},dismissAnimated:async()=>calls.push('close-profile'),tab:()=>calls.push('home'),showLogin:()=>calls.push('login')};vm.createContext(context);
- vm.runInContext(source.slice(source.indexOf('async function logoutAccount('),source.indexOf("$('#logout').onclick")),context);
- await context.logoutAccount();assert.deepEqual(calls,['/logout','/state','render','close-profile','home','login']);
+function logoutFixture({save=async()=>true,discard=false}={}){
+ const calls=[],nodes=new Map();
+ const context={
+  state:{profile:{id:'one'}},chatSession:{owner:'one'},
+  window:{pojingFlushChatDrafts:async()=>{calls.push('save');return save();}},
+  api:async(path,body)=>{if(path==='/logout')assert.equal(body.owner,'one');calls.push(path);return {profile:null};},
+  render(){calls.push('render');},autoAttempted:new Set(),drafts:new Map(),aiAttempted:new Set(),
+  $:id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);},
+  confirmDraftLogout:async()=>{calls.push('confirm');return discard;},
+  dismissAnimated:async()=>calls.push('close-profile'),tab:()=>calls.push('home'),showLogin:()=>calls.push('login')
+ };
+ vm.createContext(context);
+ vm.runInContext(source.slice(source.indexOf('let loggingOut='),source.indexOf('function confirmDraftLogout(')),context);
+ return {calls,context};
+}
+
+test('logout saves drafts and opens QR login only after closing the profile dialog',async()=>{
+ const f=logoutFixture();
+ await f.context.logoutAccount();
+ assert.deepEqual(f.calls,['save','/logout','/state','render','close-profile','home','login']);
+});
+
+test('logging out after an incomplete draft requires explicit discard',async()=>{
+ for(const discard of [false,true]){
+  const f=logoutFixture({save:async()=>false,discard});
+  await f.context.logoutAccount();
+  assert.deepEqual(f.calls.slice(0,2),['save','confirm']);
+  assert.equal(f.calls.includes('/logout'),discard);
+  assert.equal(f.calls.includes('login'),discard);
+ }
+});
+
+test('a late draft response cannot log out a replacement session or send duplicate logouts',async()=>{
+ const pending=Promise.withResolvers(),f=logoutFixture({save:()=>pending.promise});
+ const first=f.context.logoutAccount();
+ await f.context.logoutAccount();
+ f.context.chatSession={owner:'one'};
+ pending.resolve(true);
+ await first;
+ assert.deepEqual(f.calls,['save']);
 });
 test('course navigation preserves the complete card markup on success and failure',async()=>{
  const context={navigationPending:new WeakSet,toast(){},setTimeout(){}};vm.createContext(context);

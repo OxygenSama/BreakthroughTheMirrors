@@ -5,21 +5,24 @@ const os=require('node:os');
 const path=require('node:path');
 const childProcess=require('node:child_process');
 const modelModule=require('../lib/speech-model.cjs');
+const engineModule=require('../lib/speech-engine.cjs');
 
 const speechModule=require.resolve('../lib/speech.cjs');
 const execFile=childProcess.execFile;
-const audioUrl='https://fixture.invalid/speech.mp3';
+const audioUrl='https://mock.yuketang.cn/speech.mp3';
 const converter='fixture-ffmpeg.exe';
 const transcript='This is a synthetic transcript.';
 const unexpected=()=>assert.fail('Unexpected local fixture call');
 
-function fixture(t,{fetcher,command=unexpected,digestOf}={}){
+function fixture(t,{fetcher,command=unexpected,digestOf,expectedUrl=audioUrl,ffmpeg=converter,decodeAudio}={}){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'pojing-speech-transcription-'));
  const unicode=/[^\x00-\x7f]/.test(directory),localAppData=process.env.LOCALAPPDATA;
  if(unicode)process.env.LOCALAPPDATA=directory;
  const runtime=path.join(directory,unicode?'PojingSpeech':'runtime');
  const source=Buffer.from('synthetic model');
  const originalSpec=modelModule.modelSpec;
+ const files=engineModule.engineFiles;
+ t.mock.method(engineModule,'engineFiles',root=>files(root).map(part=>({...part,bytes:7,digest:originalSpec.digest})));
  modelModule.modelSpec={...originalSpec,bytes:source.length};
  fs.mkdirSync(runtime,{recursive:true});
  fs.writeFileSync(path.join(runtime,'ggml-small.en.bin'),source);
@@ -49,8 +52,8 @@ function fixture(t,{fetcher,command=unexpected,digestOf}={}){
   return command(file,args,options,callback);
  };
  const {createSpeech}=require(speechModule);
- const speech=createSpeech({directory,ffmpeg:converter,fetcher:(url,options)=>{
-  assert.equal(url,audioUrl);
+ const speech=createSpeech({directory,ffmpeg,decodeAudio,fetcher:(url,options)=>{
+  assert.equal(url,expectedUrl);
   requests.push(options);
   return fetcher?fetcher(options):new Response('synthetic audio');
  },cache:{
@@ -61,7 +64,7 @@ function fixture(t,{fetcher,command=unexpected,digestOf}={}){
   const folder=path.join(runtime,'work');
   return fs.existsSync(folder)?fs.readdirSync(folder):[];
  };
- return {speech,commands,requests,cache,work,get cacheReads(){return cacheReads;}};
+ return {speech,commands,requests,cache,work,runtime,get cacheReads(){return cacheReads;}};
 }
 
 test('an already cancelled transcription does not read cache, prepare, or fetch',async t=>{
@@ -162,4 +165,89 @@ test('an ordinary child failure still falls back and successful transcription is
  assert.deepEqual(app.commands,['converter','avx2','portable']);
  assert.deepEqual(app.cache.map(([,text])=>text),[transcript]);
  assert.deepEqual(app.work(),[]);
+});
+
+test('M4A and extensionless links convert locally and pass only mono WAV to the recognizer',async t=>{
+ for(const suffix of ['.m4a?token=temporary','.AAC','.opus','','.%20unusual']){
+  await t.test(suffix||'extensionless',async sub=>{
+   const expectedUrl='https://mock.yuketang.cn/listening'+suffix;
+   let decoded=0;
+   const app=fixture(sub,{
+    expectedUrl,ffmpeg:null,
+    async decodeAudio(input,output,{signal}){
+     assert.equal(signal,undefined);
+     assert.equal(fs.readFileSync(input,'utf8'),'synthetic audio');
+     assert.match(path.basename(input),/^input\.(m4a|aac|opus|bin)$/);
+     fs.writeFileSync(output,'decoded');
+     decoded++;
+    },
+    command(file,args,options,callback){
+     assert.notEqual(file,converter);
+     const input=args[args.indexOf('-f')+1];
+     assert.equal(path.basename(input),'audio.wav');
+     assert.equal(fs.readFileSync(input,'utf8'),'decoded');
+     fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+     callback(null,'');
+    }
+   });
+   assert.equal(await app.speech.transcribe(expectedUrl),transcript);
+   assert.equal(decoded,1);
+   assert.deepEqual(app.commands,['avx2']);
+   assert.deepEqual(app.cache.map(([,text])=>text),[transcript]);
+   assert.deepEqual(app.work(),[]);
+  });
+ }
+});
+
+test('cancellation during local decoding removes partial audio and never starts the recognizer',async t=>{
+ const expectedUrl='https://mock.yuketang.cn/test.m4a';
+ const controller=new AbortController(),reason=Error('account changed');
+ const app=fixture(t,{expectedUrl,ffmpeg:null,decodeAudio:async(_input,output,{signal})=>{
+  assert.equal(signal,controller.signal);
+  fs.writeFileSync(output,'partial audio');
+  controller.abort(reason);
+  signal.throwIfAborted();
+ }});
+ await assert.rejects(app.speech.transcribe(expectedUrl,undefined,{signal:controller.signal}),e=>e===reason);
+ assert.deepEqual(app.commands,[]);
+ assert.deepEqual(app.cache,[]);
+ assert.deepEqual(app.work(),[]);
+});
+
+test('a decoder failure is visible and leaves no raw or partially converted recording',async t=>{
+ const expectedUrl='https://mock.yuketang.cn/test.m4a';
+ const app=fixture(t,{expectedUrl,ffmpeg:null,decodeAudio:async(_input,output)=>{
+  fs.writeFileSync(output,'partial audio');
+  throw Error('无法解码这段听力录音');
+ }});
+ await assert.rejects(app.speech.transcribe(expectedUrl),/无法解码这段听力录音/);
+ assert.deepEqual(app.commands,[]);
+ assert.deepEqual(app.cache,[]);
+ assert.deepEqual(app.work(),[]);
+});
+
+test('native input formats do not launch an extra decoder and FFmpeg is restricted to local files',async t=>{
+ for(const external of [false,true])await t.test(external?'FFmpeg':'native',async sub=>{
+  const app=fixture(sub,{ffmpeg:external?converter:null,decodeAudio:unexpected,command(file,args,_options,callback){
+   if(file===converter){
+    const index=args.indexOf('-protocol_whitelist');
+    assert.ok(index>=0&&index<args.indexOf('-i'));
+    assert.equal(args[index+1],'file');
+   }else{
+    assert.equal(path.basename(args[args.indexOf('-f')+1]),external?'audio.wav':'input.mp3');
+    fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+   }
+   callback(null,'');
+  }});
+  assert.equal(await app.speech.transcribe(audioUrl),transcript);
+  assert.deepEqual(app.commands,external?['converter','avx2']:['avx2']);
+ });
+});
+
+test('extra course audio types are scoped to the original trusted media hosts',()=>{
+ const {audioSources}=require(speechModule);
+ const base='https://qn-c27.xuetangx.com/';
+ const valid=['a.flac','b.aac?part=1','c.opus'].map(name=>base+name);
+ const body=[...valid,base+'ignore.mp3.png','https://example.invalid/a.aac'].join(' ');
+ assert.deepEqual(audioSources([{raw:{Body:body}}]),valid);
 });

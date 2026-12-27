@@ -57,3 +57,89 @@ test('repeated partial progress is resumable, while a stalled connection stops a
  assert.deepEqual(f.requests.slice(0,6).map(([from])=>from),[0,3,6,9,12,15]);
  assert.deepEqual(fs.readFileSync(f.file),f.content);
 });
+
+function parallelLoad(f,fetcher){
+ return downloadSpeechModel(f.file,fetcher,(value,total)=>f.reports.push([value,total]),
+  {spec:f.spec,chunkBytes:9,retryMs:0,parallel:true});
+}
+test('the model reads at most one block ahead, writes in order and keeps progress monotonic',{timeout:3000},async t=>{
+ const f=setup(t);
+ fs.writeFileSync(f.file+'.part',f.content.subarray(0,3));
+ let active=0,max=0;
+ const firstWaiting=Promise.withResolvers(),secondReady=Promise.withResolvers();
+ await parallelLoad(f,async(url,options)=>{
+  const original=await f.read(url,options);
+  const payload=new Uint8Array(await original.arrayBuffer());
+  const first=options.headers.Range==='bytes=3-11';
+  const second=options.headers.Range==='bytes=12-20';
+  return new Response(new ReadableStream({async start(controller){
+   active++;max=Math.max(active,max);
+   if(first){firstWaiting.resolve();await secondReady.promise;}
+   controller.enqueue(payload);
+   controller.close();
+   active--;
+   if(second){await firstWaiting.promise;secondReady.resolve();}
+  }}),{status:206,headers:original.headers});
+ });
+ assert.equal(max,2);
+ assert.deepEqual(f.requests,[[3,11],[12,20],[21,29],[30,32]]);
+ assert.deepEqual(fs.readFileSync(f.file),f.content);
+ assert.ok(f.reports.every(([done,total],i)=>done<=total&&(i===0||done>=f.reports[i-1][0])));
+ assert.deepEqual(f.reports.at(-1),[f.content.length,f.content.length]);
+});
+
+test('a server ignoring just the second range does not append or keep downloading a full duplicate',async t=>{
+ const f=setup(t);
+ let cancelled=false,attempts=0;
+ await parallelLoad(f,async(url,options)=>{
+  if(options.headers.Range==='bytes=9-17'&&attempts++===0){
+   return new Response(new ReadableStream({cancel(){cancelled=true;}}));
+  }
+  return f.read(url,options);
+ });
+ assert.equal(cancelled,true);
+ assert.equal(attempts,2);
+ assert.deepEqual(fs.readFileSync(f.file),f.content);
+});
+
+test('when the prefix breaks the pending second stream is cancelled and only contiguous bytes survive',{timeout:3000},async t=>{
+ const f=setup(t),started=Promise.withResolvers();
+ let cancelled=false;
+ await assert.rejects(parallelLoad(f,async(url,options)=>{
+  const response=await f.read(url,options);
+  const first=options.headers.Range==='bytes=0-8';
+  const stream=new ReadableStream({
+   start(controller){
+    if(first){
+     controller.enqueue(f.content.subarray(0,4));
+     started.promise.then(()=>setImmediate(()=>controller.error(Error('stopped fixture'))));
+    }else started.resolve();
+   },
+   cancel(){if(!first)cancelled=true;}
+  });
+  return new Response(stream,{status:206,headers:response.headers});
+ }),/stopped fixture/);
+ assert.equal(cancelled,true);
+ assert.equal(fs.existsSync(f.file),false);
+ const bytes=fs.readFileSync(f.file+'.part');
+ assert.ok(bytes.length<=4);
+ assert.deepEqual(bytes,f.content.subarray(0,bytes.length));
+ await f.load();
+ assert.deepEqual(fs.readFileSync(f.file),f.content);
+});
+
+test('a rate-limited or mismatched second range leaves the verified prefix and stops further requests',async t=>{
+ for(const mode of ['limited','mismatch']){
+  const f=setup(t);
+  let count=0;
+  await assert.rejects(parallelLoad(f,async(url,options)=>{
+   if(++count===1)return f.read(url,options);
+   return mode==='limited'?new Response(null,{status:429}):
+    new Response('wrong',{status:206,headers:{'content-range':'bytes 0-8/33'}});
+  }),mode==='limited'?/下载失败/:/续传位置/);
+  assert.equal(count,2);
+  assert.deepEqual(fs.readFileSync(f.file+'.part'),f.content.subarray(0,9));
+  await f.load();
+  assert.deepEqual(fs.readFileSync(f.file),f.content);
+ }
+});
