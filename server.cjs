@@ -385,20 +385,18 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/presentation':result={slides:await active.presentation(String(input.id??''))};break;
       case '/api/leave':active.disconnect({emit:false});active.lesson=null;result=state();break;
       case '/api/classroom/danmu':
+      case '/api/classroom/contribution':{
+       const danmu=url.pathname==='/api/classroom/danmu';
        if(!requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch||input?.owner!==requestOwner||
         !requestLesson||active.lesson!==requestLesson||active.ws!==requestSocket||input.lessonId!==requestLesson.id){
-        return json(res,409,{error:'账号或课堂已切换，未发送弹幕'});
+        return json(res,409,{error:'账号或课堂已切换，未发送'+(danmu?'弹幕':'投稿')});
        }
-       if(!input.presentationId||input.presentationId!==(requestLesson.teacherPresentationId||requestLesson.presentationId)){
+       if(danmu&&(!input.presentationId||input.presentationId!==(requestLesson.teacherPresentationId||requestLesson.presentationId))){
         return json(res,409,{error:'课件已切换或尚未同步，未发送弹幕'});
        }
-       result=await active.sendDanmu(input.content);break;
-      case '/api/classroom/contribution':
-       if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
-        input.owner!==undefined&&input.owner!==requestOwner||input.lessonId!==undefined&&input.lessonId!==active.lesson?.id){
-        return json(res,409,{error:'课堂已切换，未发送投稿'});
-       }
-       result=await active.contribute(input.content);break;
+       result=await (danmu?active.sendDanmu(input.content):active.contribute(input.content));
+       break;
+      }
       case '/api/answer':result=await active.answer(input);break;
       default:return json(res,404,{error:'接口不存在'});
      }

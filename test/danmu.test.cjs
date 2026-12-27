@@ -164,6 +164,62 @@ test('a pending danmu blocks duplicates and a late receipt never appears in a ne
  assert.deepEqual(p.lesson.events,[]);
 });
 
+test('a text contribution rechecks the classroom and credential before leaving the queue',async()=>{
+ for(const change of [
+  p=>p.profile={id:'8'},p=>p.lesson={...p.lesson},p=>p.lesson.ended=true,
+  p=>p.lesson.bearer='new',p=>p.ws={readyState:1},p=>p.connection='offline'
+ ]){
+  let requests=0;
+  const p=classroom(()=>{requests++;});
+  const gate=Promise.withResolvers();
+  const blocking=p.requestGate.run({},()=>gate.promise);
+  const rejected=assert.rejects(p.contribute('测试'),error=>!error.unconfirmed&&/切换|断开/.test(error.message));
+  change(p);
+  gate.resolve();
+  await Promise.all([blocking,rejected]);
+  assert.equal(requests,0);
+ }
+});
+
+test('a contribution and a danmu use separate pending slots and do not report stale receipts',async()=>{
+ const gate=Promise.withResolvers();
+ let requests=0;
+ const p=classroom(async url=>{
+  requests++;
+  return url.endsWith('/add')?gate.promise:Response.json({success:true});
+ });
+ const first=p.contribute('原文');
+ await assert.rejects(p.contribute('原文'),/重复发送/);
+ const next=p.sendDanmu('弹幕');
+ gate.resolve(Response.json({code:'0'}));
+ assert.deepEqual(await first,{accepted:true});
+ assert.deepEqual(await next,{accepted:true});
+ assert.equal(requests,2);
+ assert.equal(p.lesson.events.length,2);
+ const late=Promise.withResolvers(),started=Promise.withResolvers();
+ p.fetcher=async()=>{started.resolve();return late.promise;};
+ const pending=p.contribute('迟到');
+ await started.promise;
+ p.lesson={...p.lesson,events:[]};
+ late.resolve(Response.json({code:0}));
+ await assert.rejects(pending,{unconfirmed:true});
+ assert.deepEqual(p.lesson.events,[]);
+});
+
+test('a contribution needs a valid zero code and no explicit refusal',async()=>{
+ for(const [body,status,uncertain] of [
+  [{code:0,success:false},200,false],[{code:0},500,true],[{code:1},200,false],
+  [{code:'0'},403,false],[{success:true},200,true],[{code:null},200,true],
+  [{code:false},200,true],[{code:''},200,true],[{code:0,success:'false'},200,true]
+ ]){
+  let requests=0;
+  const p=classroom(()=>{requests++;return Response.json(body,{status});});
+  await assert.rejects(p.contribute('测试'),error=>!!error.unconfirmed===uncertain);
+  assert.equal(requests,1);
+  assert.deepEqual(p.lesson.events,[]);
+ }
+});
+
 test('explicit refusals are distinct from missing receipts and never cause a second write',async()=>{
  for(const [reply,expected] of [
   [()=>Response.json({success:false,message:'未发布'}),/未发布/],
@@ -174,6 +230,8 @@ test('explicit refusals are distinct from missing receipts and never cause a sec
   [()=>Response.json({success:true},{status:503}),{code:503,unconfirmed:true}],
   [()=>Response.json({code:0}),{unconfirmed:true}],
   [()=>Response.json({success:true,code:'unexpected'}),{unconfirmed:true}],
+  [()=>Response.json({success:true,code:false}),{unconfirmed:true}],
+  [()=>Response.json({success:true,code:null}),{unconfirmed:true}],
   [()=>Response.json({success:'true'}),{unconfirmed:true}],
   [()=>new Response('not JSON'),{unconfirmed:true}],
   [()=>{throw new DOMException('Timeout','TimeoutError');},{unconfirmed:true}]

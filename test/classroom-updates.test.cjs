@@ -190,12 +190,26 @@ test('a pending contribution cannot be sent twice or clear a newer draft',async(
   assert.deepEqual(f.requests,[{path:'/classroom/contribution',owner:'7',lessonId:'41',content:'一条投稿'}]);
   if(changeLesson)f.state.lesson.id='42';
   else input.value='下一条草稿';
-  f.pending.resolve();await result;
+  f.pending.resolve({accepted:true});await result;
   assert.equal(input.value,changeLesson?'':'下一条草稿');
   assert.equal($('#contribution-send').disabled,false);
   assert.deepEqual(f.messages,changeLesson?[]:['投稿已发送']);
  }
 });
+test('missing contribution receipts and network failures keep the original draft',async()=>{
+ for(const reply of [undefined,{accepted:false},Error('network')]){
+  const f=classroomInteraction(),$=f.$;
+  $('#contribution-text').value='原始投稿';
+  const sending=$('#contribution-form').onsubmit({preventDefault(){}});
+  if(reply instanceof Error)f.pending.reject(reply);else f.pending.resolve(reply);
+  await sending;
+  assert.equal($('#contribution-text').value,'原始投稿');
+  assert.equal($('#contribution-send').disabled,false);
+  assert.equal(f.requests.length,1);
+  assert.match(f.messages[0],/未确认投稿.*核对/);
+ }
+});
+
 test('classroom contributions use their dedicated endpoint even when danmu is unavailable',async()=>{
  const calls=[];
  const p=new Platform({fetcher:async(url,options)=>{

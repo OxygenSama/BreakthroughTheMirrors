@@ -61,6 +61,25 @@ test('only a manual danmu for this account, lesson and teacher deck can reach th
  assert.deepEqual(calls,[{url:platform.origin+'/v/api/danmu/send_danmu',body:{lessonID:'42',presentationID:'teacher',message:'测试'}}]);
 });
 
+test('a contribution must identify its owner and classroom and propagates uncertain responses',async t=>{
+ let requests=0;
+ const platform=new Platform({fetcher:async()=>{requests++;return Response.json({code:0},{status:500});}});
+ platform.profile={id:'7'};
+ platform.connection='connected';
+ platform.lesson={id:'42',bearer:'synthetic',events:[],problems:[]};
+ const {api}=await start(t,{platform});
+ const route='/classroom/contribution',input={owner:'7',lessonId:'42',content:'测试'};
+ for(const stale of [{content:'测试'},{...input,owner:'8'},{...input,lessonId:'43'}])
+  assert.equal((await api(route,stale)).code,409);
+ assert.equal(requests,0);
+ const {code,data}=await api(route,input);
+ assert.equal(code,400);
+ assert.equal(data.unconfirmed,true);
+ assert.match(data.error,/未确认投稿.*核对/);
+ assert.equal(requests,1);
+ assert.deepEqual(platform.lesson.events,[]);
+});
+
 test('a missing danmu receipt is reported as unconfirmed without sending a second request',async t=>{
  let calls=0;
  const platform=new Platform({fetcher:async()=>{calls++;return Response.json({code:0});}});

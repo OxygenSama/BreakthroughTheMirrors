@@ -14,8 +14,14 @@ const converter='fixture-ffmpeg.exe';
 const transcript='This is a synthetic transcript.';
 const unexpected=()=>assert.fail('Unexpected local fixture call');
 
-function fixture(t,{fetcher,command=unexpected,digestOf,expectedUrl=audioUrl,ffmpeg=converter,decodeAudio}={}){
- const directory=fs.mkdtempSync(path.join(os.tmpdir(),'pojing-speech-transcription-'));
+function writeTranscript(args,{cwd}){
+ const output=args[args.indexOf('-of')+1];
+ assert.equal(output,'transcript');
+ fs.writeFileSync(path.join(cwd,output+'.txt'),transcript);
+}
+
+function fixture(t,{fetcher,command=unexpected,digestOf,expectedUrl=audioUrl,ffmpeg=converter,decodeAudio,unicodePath=false}={}){
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),unicodePath?'听力 测试-':'pojing-speech-transcription-'));
  const unicode=/[^\x00-\x7f]/.test(directory),localAppData=process.env.LOCALAPPDATA;
  if(unicode)process.env.LOCALAPPDATA=directory;
  const runtime=path.join(directory,unicode?'PojingSpeech':'runtime');
@@ -141,9 +147,9 @@ for(const phase of ['converter','avx2'])test(`cancellation stops the running ${p
 
 test('a completed child cannot write transcript cache after cancellation',async t=>{
  const controller=new AbortController(),reason=Error('fixture account changed');
- const app=fixture(t,{command(file,args,_options,callback){
+ const app=fixture(t,{command(file,args,options,callback){
   if(file!==converter){
-   fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+   writeTranscript(args,options);
    controller.abort(reason);
   }
   callback(null,'');
@@ -158,12 +164,38 @@ test('an ordinary child failure still falls back and successful transcription is
  const app=fixture(t,{command(file,args,options,callback){
   assert.equal(options.signal,undefined);
   if(path.basename(path.dirname(file))==='avx2'){callback(Error('fixture primary failed'));return;}
-  if(file!==converter)fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+  if(file!==converter)writeTranscript(args,options);
   callback(null,'');
  }});
  assert.equal(await app.speech.transcribe(audioUrl),transcript);
  assert.deepEqual(app.commands,['converter','avx2','portable']);
  assert.deepEqual(app.cache.map(([,text])=>text),[transcript]);
+ assert.deepEqual(app.work(),[]);
+});
+
+test('Unicode profile paths stay out of converter and recognizer arguments, including fallback',async t=>{
+ const folders=new Set();
+ const app=fixture(t,{unicodePath:true,command(file,args,options,callback){
+  const {cwd}=options;
+  folders.add(cwd);
+  assert.match(cwd,/听力 测试-/);
+  assert.equal(path.dirname(cwd),path.join(app.runtime,'work'));
+  assert.ok(args.every(value=>/^[\x20-\x7e]+$/.test(value)));
+  if(file===converter){
+   assert.equal(args[args.indexOf('-i')+1],'input.mp3');
+   assert.equal(args.at(-1),'audio.wav');
+   fs.copyFileSync(path.join(cwd,'input.mp3'),path.join(cwd,'audio.wav'));
+  }else{
+   assert.equal(path.resolve(cwd,args[args.indexOf('-m')+1]),path.join(app.runtime,'ggml-small.en.bin'));
+   assert.equal(fs.readFileSync(path.resolve(cwd,args[args.indexOf('-f')+1]),'utf8'),'synthetic audio');
+   if(path.basename(path.dirname(file))==='avx2'){callback(Error('primary failed'));return;}
+   writeTranscript(args,options);
+  }
+  callback(null,'');
+ }});
+ assert.equal(await app.speech.transcribe(audioUrl),transcript);
+ assert.equal(folders.size,1);
+ assert.deepEqual(app.commands,['converter','avx2','portable']);
  assert.deepEqual(app.work(),[]);
 });
 
@@ -185,8 +217,8 @@ test('M4A and extensionless links convert locally and pass only mono WAV to the 
      assert.notEqual(file,converter);
      const input=args[args.indexOf('-f')+1];
      assert.equal(path.basename(input),'audio.wav');
-     assert.equal(fs.readFileSync(input,'utf8'),'decoded');
-     fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+     assert.equal(fs.readFileSync(path.resolve(options.cwd,input),'utf8'),'decoded');
+     writeTranscript(args,options);
      callback(null,'');
     }
    });
@@ -228,14 +260,14 @@ test('a decoder failure is visible and leaves no raw or partially converted reco
 
 test('native input formats do not launch an extra decoder and FFmpeg is restricted to local files',async t=>{
  for(const external of [false,true])await t.test(external?'FFmpeg':'native',async sub=>{
-  const app=fixture(sub,{ffmpeg:external?converter:null,decodeAudio:unexpected,command(file,args,_options,callback){
+  const app=fixture(sub,{ffmpeg:external?converter:null,decodeAudio:unexpected,command(file,args,options,callback){
    if(file===converter){
     const index=args.indexOf('-protocol_whitelist');
     assert.ok(index>=0&&index<args.indexOf('-i'));
     assert.equal(args[index+1],'file');
    }else{
     assert.equal(path.basename(args[args.indexOf('-f')+1]),external?'audio.wav':'input.mp3');
-    fs.writeFileSync(args[args.indexOf('-of')+1]+'.txt',transcript);
+    writeTranscript(args,options);
    }
    callback(null,'');
   }});

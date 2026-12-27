@@ -2483,7 +2483,7 @@ function newChat() {
   thread.draftText = input.value;
   thread.draftAttachments = chatDraft.slice();
  }
- selectChat(thread.id);
+ selectChat(thread.id,{created:!empty});
  input.focus();
 }
 let chatSaveQueue=Promise.resolve(),chatSaveTimer,chatComposing=false,chatAttaching=null;
@@ -2615,8 +2615,9 @@ function restartChatWelcome() {
 }
 
 document.addEventListener('visibilitychange', restartChatWelcome);
-function selectChat(id,{restartWelcome=true}={}){
+function selectChat(id,{restartWelcome=true,created=false}={}){
  const thread=chatState.threads.find(t=>t.id===id);
+ const leaving=chatState.active&&chatState.active!==id;
  if(chatState.active!==id){
   if(chatComposing){toast('请先确认输入法中的文字');return;}
   if(chatState.active)rememberChatDraft();
@@ -2626,7 +2627,8 @@ function selectChat(id,{restartWelcome=true}={}){
  chatState.connectionId=thread?.connectionId||chatState.connectionId;
  syncChatModels();
  renderChat({restartWelcome});
- saveChats();
+ // The active id is local UI state. Only persist new threads and unsaved edits.
+ if(created||leaving&&chatSaveTimer)saveChats();
 }
 function chatTimeMarkup(message){if(message.role==='assistant'&&(message.pending||message.error))return '';const value=message.role==='assistant'?message.completedAt:message.completedAt||message.createdAt;if(!Number.isFinite(value)||value<=0)return '';const d=new Date(value);if(!Number.isFinite(d.getTime()))return '';return '<time class="chat-time" datetime="'+d.toISOString()+'">'+esc(d.toLocaleString('zh-CN',{hour12:false}))+'</time>';}
 function syncChatModels(data=state.ai||{}){const picker=$('#chat-model');if(!picker)return;const list=data.connections||[],previous=chatState.connectionId||picker.value||data.activeId;picker.innerHTML=list.map(c=>'<option value="'+esc(c.id)+'">'+esc(connectionModelLabel(c))+'</option>').join('')+'<option value="__configure">配置新连接</option>';picker.value=list.some(c=>c.id===previous)?previous:data.activeId||list[0]?.id||'__configure';chatState.connectionId=picker.value==='__configure'?'':picker.value;picker.disabled=chatState.busy;window.refreshSelects?.(picker.parentElement);}

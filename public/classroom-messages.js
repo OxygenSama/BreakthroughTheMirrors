@@ -67,6 +67,7 @@
   input.oninput=refresh;
   for(const kind of ['danmu','contribution']){
    const isDanmu=kind==='danmu',field=isDanmu?input:contribution;
+   const uncertain='未确认'+(isDanmu?'弹幕':'投稿')+'是否提交，请先在官方小程序核对';
    $('#'+kind+'-form').onsubmit=async event=>{
     event.preventDefault();
     const state=getState();
@@ -84,11 +85,11 @@
     try{
      const result=await api('/classroom/'+kind,args);
      if(!current())return;
-     if(isDanmu&&result?.accepted!==true){toast('未确认弹幕是否提交，请先在官方小程序核对');return;}
+     if(result?.accepted!==true){toast(uncertain);return;}
      if(field.value===draft)field.value='';
      toast(isDanmu?'弹幕已提交':'投稿已发送');
     }catch(error){
-     if(current())toast(isDanmu&&!error.code&&!error.unconfirmed?'未确认弹幕是否提交，请先在官方小程序核对':error.message);
+     if(current())toast(!error.code&&!error.unconfirmed?uncertain:error.message);
     }finally{
      if(pending.get(kind)===epoch)pending.delete(kind);
      if(epoch===revision)refresh();

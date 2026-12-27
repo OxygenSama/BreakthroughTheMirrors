@@ -119,6 +119,35 @@ test('immediate restart saves both text and attachments before the debounce and 
  assert.deepEqual(f.saved()[0].draftAttachments,[file('first')]);
 });
 
+test('browsing saved threads does not rewrite chat history or replace its backup',async()=>{
+ const f=await fixture(['A','B']);
+ for(const id of ['A','B','A','A','B'])f.context.selectChat(id);
+ await f.tick();
+ assert.equal(await f.flush(),true);
+ assert.deepEqual(f.events,[]);
+ assert.equal(f.input.value,'B');
+ f.write('changed B');
+ f.context.selectChat('A');
+ f.context.selectChat('B');
+ await f.tick();
+ assert.equal(await f.flush(),true);
+ assert.deepEqual(f.events,['write']);
+ assert.equal(f.saved()[1].draftText,'changed B');
+});
+
+test('a newly created conversation is saved once and reused when opened again',async()=>{
+ const f=await fixture(['A']);
+ f.context.newChat();
+ assert.equal(await f.flush(),true);
+ assert.equal(f.saved().length,2);
+ const empty=f.chatState.active;
+ f.context.selectChat('A');
+ f.context.newChat();
+ assert.equal(f.chatState.active,empty);
+ assert.equal(await f.flush(),true);
+ assert.deepEqual(f.events,['write']);
+});
+
 test('changing threads preserves each draft, including a late attachment and a subsequent removal',async()=>{
  const f=await fixture(['A','B']),gate=Promise.withResolvers();
  f.write('edited A');
