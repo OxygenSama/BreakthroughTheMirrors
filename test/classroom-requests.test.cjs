@@ -95,6 +95,34 @@ test('a missing danmu receipt is reported as unconfirmed without sending a secon
  assert.deepEqual(platform.lesson.events,[]);
 });
 
+test('manual and model requests must identify the currently published classroom question',async t=>{
+ const requests=[];
+ const platform=new Platform({fetcher:async(url,options)=>{
+  requests.push({path:new URL(url).pathname,body:JSON.parse(options.body)});
+  return Response.json({code:0});
+ }});
+ platform.profile={id:'7'};
+ platform.connection='connected';
+ const question={id:'9',dt:1700000000000,type:1,options:[{label:'A'}]};
+ platform.lesson={id:'42',owner:'7',bearer:'synthetic',classroomId:'3',events:[],problems:[question],
+  slides:[],presentations:[]};
+ const {api}=await start(t,{platform});
+ const scoped={owner:'7',lessonId:'42',problemId:'9',dt:question.dt,result:['A']};
+ for(const path of ['/answer','/ai/solve']){
+  for(const changes of [{owner:'8'},{lessonId:'43'},{dt:question.dt-1},{owner:undefined},{dt:undefined}]){
+   const rejected=await api(path,{...scoped,...changes});
+   assert.equal(rejected.code,409);
+   assert.match(rejected.data.error,/切换/);
+  }
+ }
+ assert.equal(requests.length,0);
+ const response=await api('/answer',scoped);
+ assert.equal(response.code,200);
+ assert.deepEqual(response.data,{accepted:true,submittedAnswer:['A']});
+ assert.deepEqual(requests,[{path:'/api/v3/lesson/problem/answer',
+  body:{problemId:'9',dt:1700000000,problemType:1,result:['A']}}]);
+});
+
 test('a preview answer stays local and publication reuses its pending and completed generation',async t=>{
  const platform=new Platform({fetcher:async()=>assert.fail('unexpected platform request')});
  platform.profile={id:'88'};
@@ -126,19 +154,21 @@ test('a preview answer stays local and publication reuses its pending and comple
   },
   slideFetch:async()=>new Response(Buffer.from('AAAA','base64'),{headers:{'Content-Type':'image/png'}})
  });
- assert.equal((await api('/answer',{problemId:'9',result:['A']})).code,400);
- assert.equal((await api('/ai/solve',{problemId:'9',automatic:true})).code,400);
- const manual=api('/ai/solve',{problemId:'9',submit:true});
+ const question={owner:'88',lessonId:'19',problemId:'9'};
+ assert.equal((await api('/answer',{...question,result:['A']})).code,409);
+ assert.equal(submissions,0);
+ assert.equal((await api('/ai/solve',{...question,automatic:true})).code,400);
+ const manual=api('/ai/solve',{...question,submit:true});
  assert.equal(await Promise.race([started.then(()=>true),manual.then(()=>false)]),true);
  platform.lesson.problems.push({...problem});
- const automatic=api('/ai/solve',{problemId:'9',automatic:true,submit:true});
+ const automatic=api('/ai/solve',{...question,automatic:true,submit:true});
  assert.deepEqual((await api('/state')).data.lesson.aiAnswers,[{problemId:'9',pending:true}]);
  complete();
  assert.deepEqual(await automatic,await manual);
- assert.deepEqual((await api('/ai/solve',{problemId:'9'})).data.answers,['A']);
+ assert.deepEqual((await api('/ai/solve',question)).data.answers,['A']);
  assert.equal(calls,2);
  assert.equal(searches,1);
- assert.equal(submissions,1);
+ assert.equal(submissions,0);
  assert.deepEqual((await api('/state')).data.lesson.aiAnswers,[{problemId:'9',pending:false,result:{answers:['A'],explanation:'',searchStatus:'found'}}]);
 });
 

@@ -7,7 +7,7 @@ async function fixture(t,type=1){
  const app=createServer({port:0,platform,getAutomationSettings:()=>settings}),origin=await app.start();
  t.after(async()=>{Connections.prototype.solve=original;await new Promise(resolve=>{app.server.close(resolve);app.server.closeAllConnections();});});
  const boot=await fetch(origin+'/api/bootstrap').then(r=>r.json());
- return {setSettings:value=>settings=value,setSolve:value=>solve=value,get submissions(){return submissions;},get calls(){return calls;},post:async data=>{const r=await fetch(origin+'/api/ai/solve',{method:'POST',headers:{'Content-Type':'application/json','X-Local-Token':boot.token},body:JSON.stringify({problemId:'1',automatic:true,...data})});return {status:r.status,body:await r.json()};}};
+ return {setSettings:value=>settings=value,setSolve:value=>solve=value,get submissions(){return submissions;},get calls(){return calls;},post:async data=>{const r=await fetch(origin+'/api/ai/solve',{method:'POST',headers:{'Content-Type':'application/json','X-Local-Token':boot.token},body:JSON.stringify({owner:'7',lessonId:'9',problemId:'1',automatic:true,...data})});return {status:r.status,body:await r.json()};}};
 }
 test('server enforces the independent course submission policy and the master switch',async t=>{
  const f=await fixture(t);let r=await f.post({submit:true});assert.equal(r.status,200);assert.equal(f.calls,1);assert.equal(f.submissions,0);
@@ -56,7 +56,9 @@ test('a classroom supplement revises the cached answer only after success and ne
  assert.deepEqual((await f.post({automatic:false})).body.answers,['old']);
  const supplement={image:'data:image/png;base64,AAAA',note:'补充说明'};
  const request={automatic:false,owner:'7',lessonId:'9',submit:true,supplement};
- assert.equal((await f.post({...request,lessonId:'8'})).status,400);
+ const stale=await f.post({...request,lessonId:'8'});
+ assert.equal(stale.status,409);
+ assert.match(stale.body.error,/切换/);
  assert.equal(f.calls,1);
  f.setSolve(async()=>{throw Error('暂时无法识别图片');});
  assert.equal((await f.post(request)).status,400);

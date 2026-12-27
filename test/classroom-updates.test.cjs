@@ -29,7 +29,7 @@ test('the automatic queue waits for a published fill-in slide and then renders t
   problems:[
    {id:'3',type:3,cover:'https://example.test/poll.png'},
    {id:'4',type:4,closed:true,cover:'https://example.test/closed.png'},
-   {id:'5',type:0,body:'[Blank 1]'}
+   {id:'5',type:0,dt:1700000000000,body:'[Blank 1]'}
   ]
  };
  let complete;
@@ -45,7 +45,7 @@ test('the automatic queue waits for a published fill-in slide and then renders t
  assert.deepEqual(calls,[]);
  room.slides=[{cover:'https://example.test/fill.png',problem:{id:'5',type:4}}];
  vm.runInContext('queueAI();queueAI()',context);
- assert.deepEqual(calls,[{problemId:'5',submit:false,automatic:true}]);
+ assert.deepEqual(calls,[{owner:'7',lessonId:'1',problemId:'5',dt:1700000000000,submit:false,automatic:true}]);
  assert.equal(frames[0].pending,true);
  complete({answers:['Mapleton']});
  await new Promise(resolve=>setImmediate(resolve));

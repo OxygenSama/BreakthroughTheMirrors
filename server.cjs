@@ -138,7 +138,6 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   if(!lesson)throw new PlatformError('当前题目不可生成答案');
   let supplement;
   if(input.supplement!==undefined){
-   if(input.owner!==owner||input.lessonId!==lesson.id)throw new PlatformError('账号或课堂已切换，请重新添加图片');
    const {image,note=''}=input.supplement||{};
    if(typeof note!=='string'||note.length>2000)throw new PlatformError('补充说明最多 2000 字');
    supplement={image:require('./lib/chat-attachments.cjs').imageData(image).data,note:note.trim()};
@@ -176,12 +175,21 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    const eligible=()=>{
     if(stopping||!current()||!isLatest()||controller.signal.aborted||supplement||input.submit!==true||!problem.published||automatic&&![1,2].includes(problem.type))return null;
     const live=lesson.problems.find(item=>item.id===id);
-    if(!live||live.closed||live.submitted)return null;
+    if(!live||live.closed||live.submitted||live.dt!==problem.dt||live.type!==problem.type)return null;
     const latest=getAutomationSettings(),selected=resolvePolicy(latest||{},owner,lesson.classroomId);
     return selected.submit&&(!automatic||latest?.automation&&selected.generate&&selected.modelId===policy.modelId)?selected:null;
    };
    const submit=async()=>{
-    try{await source.answer({problemId:id,result:problem.type===5?result.answers.join('\n'):result.answers});result.submitted=true;}
+    try{
+     await source.answer({problemId:id,result:problem.type===5?result.answers.join('\n'):result.answers},{
+      automatic:true,
+      eligible:()=>{
+       const latest=eligible();
+       return !!latest&&latest.submitDelayMs===selected.submitDelayMs;
+      }
+     });
+     result.submitted=true;
+    }
     catch(error){result.submissionError=error.message||'AI 答案提交失败';}
    };
    const selected=eligible();
@@ -301,6 +309,10 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     }
     if(req.method!=='POST')return json(res,405,{error:'不支持的请求方法'});
     const input=await body(req,requestLimit(url.pathname));let result={};
+    const currentRoom=()=>!!requestOwner&&input?.owner===requestOwner&&active.profile?.id===requestOwner&&
+     active.epoch===requestEpoch&&!!requestLesson&&active.lesson===requestLesson&&
+     active.ws===requestSocket&&input.lessonId===requestLesson.id;
+    const currentQuestion=()=>requestLesson?.problems?.find(item=>item.id===String(input?.problemId));
     if(url.pathname.startsWith('/api/homework/')&&(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
      input.owner!==undefined&&String(input.owner)!==String(requestOwner)))return json(res,409,{error:'账号已切换，请重新选择作业'});
     if(standalone&&url.pathname==='/api/shutdown'){json(res,200,{stopped:true});setTimeout(()=>{persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();server.close();server.closeAllConnections();},100);return;}
@@ -345,6 +357,8 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      try{const result=await client.chatStream(input.messages,{latestRequest:input.latestRequest,webSearch:input.webSearch===true,search:webSearch,signal:controller.signal,onProgress:progress=>send({progress}),onDelta:delta=>send({delta}),onImages:images=>send({images})});if(result.searches?.length){const sources=require('./lib/chat-tools.cjs').sourcesForReply(result.searches,result.finalReply);if(sources.length)send({sources:sources.map(({title,url})=>({title,url}))});}send({done:true,completedAt:Date.now()});}catch(error){if(!controller.signal.aborted)send({error:error.message||'生成失败'});}finally{streaming--;source.off('state',accountChanged);res.end();}return;
     }
     if(url.pathname==='/api/ai/solve'){
+     if(!currentRoom()||currentQuestion()?.dt!==input.dt)
+      return json(res,409,{error:'账号、课堂或题目已切换，请重新选择题目'});
      const result=await solveClassroom(input);
      searchStatus=result.searchStatus;
      return json(res,200,result);
@@ -453,8 +467,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/classroom/danmu':
       case '/api/classroom/contribution':{
        const danmu=url.pathname==='/api/classroom/danmu';
-       if(!requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch||input?.owner!==requestOwner||
-        !requestLesson||active.lesson!==requestLesson||active.ws!==requestSocket||input.lessonId!==requestLesson.id){
+       if(!currentRoom()){
         return json(res,409,{error:'账号或课堂已切换，未发送'+(danmu?'弹幕':'投稿')});
        }
        if(danmu&&(!input.presentationId||input.presentationId!==(requestLesson.teacherPresentationId||requestLesson.presentationId))){
@@ -463,7 +476,14 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
        result=await (danmu?active.sendDanmu(input.content):active.contribute(input.content));
        break;
       }
-      case '/api/answer':result=await active.answer(input);break;
+      case '/api/answer':{
+       const question=currentQuestion();
+       if(!currentRoom()||!question||question.dt!==input.dt){
+        return json(res,409,{error:'账号、课堂或题目已切换，未发送答案'});
+       }
+       result=await active.answer({...input,retry:input.retry===true});
+       break;
+      }
       default:return json(res,404,{error:'接口不存在'});
      }
      emit('state',state());return json(res,200,result);

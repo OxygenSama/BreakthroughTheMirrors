@@ -84,6 +84,59 @@ function section(from,to){
  assert(start>=0&&end>start,from);
  return app.slice(start,end);
 }
+test('an incoming classroom snapshot renders the slide, questions, AI state and event list together',()=>{
+ const elements=new Map(),updates=[];
+ const $=selector=>{
+  if(!elements.has(selector)){
+   const classes=new Set(selector==='#room'?['hidden']:[]);
+   elements.set(selector,{dataset:{},setAttribute(){},classList:{
+    contains:name=>classes.has(name),
+    toggle:(name,show)=>show?classes.add(name):classes.delete(name)
+   }});
+  }
+  return elements.get(selector);
+ };
+ const noop=()=>{};
+ const ui=vm.createContext({
+  $,URL,window:{},state:{stateSequence:1,profile:{id:owner}},lastLesson:'',
+  classroomSupplements:new Map(),accountButton:$('#account'),sidebarAccountName:$('#name'),
+  connectionSignature:'',showConnections:noop,renderAccountAvatar:noop,displaySchoolName:()=>'',esc:String,
+  classroomMessages:{refresh(){updates.push('permissions');}},animateClassroomPanel:noop,
+  syncEnterButtons:noop,settings:{},knownPublications:new Set(),drafts:new Map(),liveEventsReady:true,
+  activeLessons:[],renderRoomConnection:connection=>updates.push(connection),
+  renderSlides:()=>updates.push('slides'),renderProblems:()=>updates.push('questions'),
+  renderClassroomAI:()=>updates.push('AI'),queueAI:()=>updates.push('queue')
+ });
+ vm.runInContext(section('function render(next,','let slideDownloading='),ui);
+ const snapshot={stateSequence:2,profile:{id:owner},connection:'connected',
+  lesson:{...lesson(),name:'课程',teacherPage:2,events:[{time:1700000000000,message:'收到题目'}]}};
+ ui.render(snapshot);
+ assert.deepEqual(updates,['permissions','connected','slides','questions','AI','queue']);
+ assert.match($('#timeline').innerHTML,/收到题目/);
+ assert.equal(ui.page,2);
+ assert.equal($('#room').classList.contains('hidden'),false);
+ ui.render({...snapshot,stateSequence:1,lesson:null});
+ assert.equal(updates.length,6);
+ assert.equal(ui.state.lesson.id,id);
+});
+
+test('in-memory drafts have the same account and classroom boundaries as session storage',()=>{
+ const ui=vm.createContext({state:{profile:{id:owner}},drafts:new Map()});
+ vm.runInContext(section('const draftKey=','function readAttachmentData(')+
+  section('function readDraft(','const esc='),ui);
+ const value={A:true};
+ ui.saveDraft(id,'1',value);
+ assert.equal(ui.readDraft(id,'1'),value);
+ assert.equal(ui.readDraft('99','1').A,undefined);
+ ui.state.profile={id:'8'};
+ assert.equal(ui.readDraft(id,'1').A,undefined);
+ ui.clearDraft(id,'1');
+ ui.state.profile={id:owner};
+ assert.equal(ui.readDraft(id,'1'),value);
+ ui.clearDraft(id,'1');
+ assert.equal(ui.readDraft(id,'1').A,undefined);
+});
+
 function renderer(){
  const controls=new Map(),calls=[],request=Promise.withResolvers();
  const ui=vm.createContext({

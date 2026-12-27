@@ -18,9 +18,21 @@ function readAttachmentData(file){
   reader.readAsDataURL(file);
  });
 }
-function readDraft(lessonId,problemId){try{return JSON.parse(sessionStorage.getItem(draftKey(lessonId,problemId))||'{}');}catch{return {};}}
-function saveDraft(lessonId,problemId,value){drafts.set(problemId,value);try{sessionStorage.setItem(draftKey(lessonId,problemId),JSON.stringify(value));}catch{}}
-function clearDraft(lessonId,problemId){drafts.delete(problemId);try{sessionStorage.removeItem(draftKey(lessonId,problemId));}catch{}}
+function readDraft(lessonId,problemId){
+ const key=draftKey(lessonId,problemId);
+ if(drafts.has(key))return drafts.get(key);
+ try{return JSON.parse(sessionStorage.getItem(key)||'{}');}catch{return {};}
+}
+function saveDraft(lessonId,problemId,value){
+ const key=draftKey(lessonId,problemId);
+ drafts.set(key,value);
+ try{sessionStorage.setItem(key,JSON.stringify(value));}catch{}
+}
+function clearDraft(lessonId,problemId){
+ const key=draftKey(lessonId,problemId);
+ drafts.delete(key);
+ try{sessionStorage.removeItem(key);}catch{}
+}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function safeImage(s){try{const u=new URL(s,location.origin);return u.protocol==='https:'||u.origin===location.origin||/^data:image\/(png|jpeg|webp|gif);base64,/i.test(s)?s:'';}catch{return '';}}
 const toastQueue=window.pojingMotion.createToasts($('#toast-stack'),{reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches});
@@ -291,7 +303,7 @@ function render(next,{reloadAvatar=false}={}){
  if(changed){if(!room){setRoomInteraction(false);if($('#room-tools-dialog').open)dismissAnimated('#room-tools-dialog');if(classroomFullscreen)setClassroomFullscreen(false).catch(error=>toast(error.message));}animateClassroomPanel(room?roomPanel:landing);}
  syncEnterButtons();
  if(room){
-  if(lastLesson!==room.id){
+  if(previousUser!==profile?.id||lastLesson!==room.id){
    settings.followTeacher=true;
    classroomProblemId=null;knownPublications.clear();page=0;problemVersion='';slideVersion='';drafts.clear();
   }
@@ -299,7 +311,13 @@ function render(next,{reloadAvatar=false}={}){
   renderRoomConnection(liveEventsReady?state.connection:'reconnecting');
   $('#room-name').textContent=room.name||activeLessons.find(lesson=>lesson.id===room.id)?.name||'课堂';
   const pkey=JSON.stringify([room.presentations,room.presentationId]);if($('#presentations').dataset.version!==pkey){$('#presentations').innerHTML=(room.presentations.length?room.presentations:[{id:'',title:'等待老师课件'}]).map(x=>`<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('');$('#presentations').value=room.presentationId;$('#presentations').dataset.version=pkey;$('#presentations').disabled=!room.presentations.length;window.syncSelects?.();}
-  if(settings.followTeacher&&(!room.teacherPresentationId||room.teacherPresentationId===room.presentationId))page=room.teacherPage||0;else if(previousDeck!==room.presentationId)page=0;$('#follow').checked=!!settings.followTeacher;renderClassroomMessages();renderSlides();renderProblems();renderClassroomAI();queueAI();
+  if(settings.followTeacher&&(!room.teacherPresentationId||room.teacherPresentationId===room.presentationId))page=room.teacherPage||0;
+  else if(previousDeck!==room.presentationId)page=0;
+  $('#follow').checked=!!settings.followTeacher;
+  renderSlides();
+  renderProblems();
+  renderClassroomAI();
+  queueAI();
   $('#timeline').innerHTML=room.events.map(x=>`<div><time>${new Date(x.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</time><span>${esc(x.message)}</span></div>`).join('')||'<p class="muted">等待课堂事件…</p>';
  }else{lastLesson='';}
 
@@ -537,7 +555,7 @@ function bindClassroomSupplement(form,id,request){
 }
 function renderProblems(){
  const {classroomQuestions,supportsAI}=window.pojingClassroomQuestions;
- const room=state.lesson,questions=classroomQuestions(room);
+ const room=state.lesson,owner=state.profile?.id,questions=classroomQuestions(room);
  const newProblem=room?.problems?.find(problem=>!knownPublications.has(problem.id)&&!problem.submitted&&!problem.closed);
  for(const problem of room?.problems||[])knownPublications.add(problem.id);
  if(newProblem)classroomProblemId=newProblem.id;
@@ -567,7 +585,7 @@ function renderProblems(){
  const searchStatus=pending?answer?.searchStatus:failure?.searchStatus??result?.searchStatus;
  const waitingForCover=status==='open'&&supportsAI(problem?.type)&&!problem.cover&&!result&&!pending&&!failure&&classroomAIAvailable(activeAIPolicy());
  const canRetry=$('#allow-retry').checked;
- const version=JSON.stringify([room?.id,problem,result,pending,failure,searchStatus,waitingForCover,canRetry,supplement?.name,supplement?.reading,supplement?.sending]);
+ const version=JSON.stringify([owner,room?.id,problem,result,pending,failure,searchStatus,waitingForCover,canRetry,supplement?.name,supplement?.reading,supplement?.sending]);
  if(version===problemVersion)return;
  problemVersion=version;
  const host=$('#problems'),previousId=host.firstElementChild?.dataset.id;
@@ -596,7 +614,7 @@ function renderProblems(){
  const canSubmit=status==='open'||status==='closed'&&canRetry;
  const disabled=!canSubmit&&status!=='unpublished';
  const body=renderProblemBody(problem);
- const draft=drafts.get(problem.id)||readDraft(room.id,problem.id);
+ const draft=readDraft(room.id,problem.id);
  const fields=problemFields(problem,draft,disabled,body.blanks);
  const hasPage=Number.isInteger(problem.pageIndex);
  const modelAvailable=supportsAI(problem.type)&&(status==='open'||status==='unpublished');
@@ -703,7 +721,10 @@ function renderProblems(){
  if(disabled||!fields)return;
  const readFields=()=>[1,2,3].includes(problem.type)?[...form.querySelectorAll('input:checked')].map(input=>input.value):
   body.blanks?[...form.querySelectorAll('[name=blank]')].map(input=>input.value.trim()):form.elements.text.value.trim();
+ const currentQuestion=()=>!!owner&&state.profile?.id===owner&&state.lesson?.id===room.id&&
+  state.lesson.problems.some(item=>item.id===problem.id&&item.dt===problem.dt);
  const saveFields=(aiFilled=draft.aiFilled)=>{
+  if(state.profile?.id!==owner||state.lesson?.id!==room.id)return;
   const value=readFields();
   const data=[1,2,3].includes(problem.type)?Object.fromEntries(value.map(label=>[label,true])):
    body.blanks?{blanks:value}:{text:value};
@@ -726,20 +747,20 @@ function renderProblems(){
   event.preventDefault();
   if(!interactive)return;
   const button=form.querySelector('[type=submit]');
-  if(button.disabled||state.lesson?.id!==room.id)return;
-  const owner=state.profile?.id;
+  if(button.disabled||!currentQuestion())return;
   let result=readFields();
   if(problem.type===4&&!body.blanks)result=result.split('\n').map(line=>line.trim());
   button.disabled=true;
   try{
-   const {submittedAnswer}=await api('/answer',{problemId:problem.id,result,retry:status==='closed'});
-   if(owner!==state.profile?.id||state.lesson?.id!==room.id)return;
+   const {submittedAnswer}=await api('/answer',{owner,lessonId:room.id,problemId:problem.id,dt:problem.dt,result,retry:status==='closed'});
+   if(!currentQuestion())return;
    clearDraft(room.id,problem.id);
    const live=state.lesson.problems.find(item=>item.id===problem.id);
    if(live){live.submitted=true;live.submittedAnswer??=submittedAnswer;renderProblems();}
    toast('答案已提交');
-  }catch(error){toast(error.message);}
-  finally{if(button.isConnected)button.disabled=false;}
+  }catch(error){
+   if(currentQuestion())toast(error.message);
+  }finally{if(button.isConnected)button.disabled=false;}
  };
 }
 async function refresh({checkin=true}={}){
@@ -1203,16 +1224,17 @@ async function solveAI(id,{automatic=false,submit=false,supplement}={}){
  const operation={};
  aiAttempted.set(request,'');aiRequests.set(request,operation);renderProblems();
  try{
-  const result=await api('/ai/solve',{problemId:id,submit,automatic,...(supplement?{
-   owner:state.profile?.id,lessonId:room.id,supplement:{image:supplement.image}
-  }:{})});
+  const result=await api('/ai/solve',{
+   owner:state.profile?.id,lessonId:room.id,problemId:id,dt:room.problems?.find(item=>item.id===id)?.dt,
+   submit,automatic,...(supplement?{supplement:{image:supplement.image}}:{})
+  });
   if(aiRequestKey(id)!==request||aiRequests.get(request)!==operation)return;
   // The same result can arrive over the event stream before this HTTP response.
   if(supplement||!state.lesson.aiAnswers?.some(entry=>entry.problemId===id&&entry.result)){
    state.lesson.aiAnswers=[...(state.lesson.aiAnswers||[]).filter(entry=>entry.problemId!==id),{problemId:id,result}];
   }
   if(supplement){
-   const {aiFilled,...draft}=drafts.get(id)||readDraft(room.id,id);
+   const {aiFilled,...draft}=readDraft(room.id,id);
    if(aiFilled)saveDraft(room.id,id,draft);
   }
  }catch(error){
