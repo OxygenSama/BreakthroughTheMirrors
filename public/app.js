@@ -234,7 +234,7 @@ async function refreshAccountProfile(interval = profilePollInterval) {
  profileRequest = request;
  lastProfileRead = now;
  try {
-  const {profile} = await api('/session/check', {});
+  const {profile} = await api('/session/check', {owner});
   if (profileRequest === request && state.profile?.id === owner && profile?.id === owner) {
    render({...state, profile}, {reloadAvatar: true});
   }
@@ -256,6 +256,16 @@ scheduleAutoRefresh(profileReturnInterval,refreshAccountProfile);
 function render(next,{reloadAvatar=false}={}){
  // A delayed HTTP response must not replace a newer classroom event.
  if(next.stateSequence<state.stateSequence)return;
+ // Keep the open editor during same-account verification. The server has
+ // already stopped the old lesson and blocks writes until identity is known.
+ if(!next.profile&&state.profile&&next.sessionRestore?.checkingOwner===state.profile.id){
+  next={...next,profile:state.profile,ai:state.ai};
+ }
+ const verifying=state.sessionRestore?.checkingOwner;
+ if(verifying&&!next.sessionRestore?.checkingOwner&&next.profile?.id===verifying&&
+    chatSession?.owner===verifying&&chatSession.saved!==chatSession.revision){
+  scheduleChatSave();
+ }
  const previousUser=state.profile?.id,previousDeck=state.lesson?.presentationId;if(previousUser!==next.profile?.id||state.lesson?.id!==next.lesson?.id)classroomSupplements.clear();state=next;if(previousUser!==state.profile?.id){
  checkinResults.clear();checkinNotices.clear();
  profileRequest=null;profileRetryAt=0;lastProfileRead=Date.now();
@@ -271,7 +281,7 @@ function render(next,{reloadAvatar=false}={}){
  $('#logout').classList.toggle('hidden',!profile);if(connectionSignature!==JSON.stringify([profile?.id,state.ai||{}]))showConnections(state.ai||{});
  $('#profile-school').textContent=displaySchoolName(profile?.school)||'未连接';
  $('#profile-node').textContent=new URL(state.rainOrigin||'https://changjiang.yuketang.cn').hostname;
- $('#profile-info').textContent=profile?(profile.name||'已登录'):state.sessionRestore?.pending?'正在恢复登录':'未连接';
+ $('#profile-info').textContent=state.sessionRestore?.checkingOwner?'正在核验登录':profile?(profile.name||'已登录'):state.sessionRestore?.pending?'正在恢复登录':'未连接';
  classroomMessages.refresh();
  const room=state.lesson;
  const landing=$('#landing'),roomPanel=$('#room');
@@ -2608,9 +2618,10 @@ function saveChats(){
  const session=chatSession;
  if(!currentChatSession(session)||!session.owner||!chatState.loaded||chatState.loadError)return Promise.resolve(false);
  const revision=++session.revision;
+ if(session.owner===state.sessionRestore?.checkingOwner)return Promise.resolve(false);
  const threads=JSON.parse(JSON.stringify(chatState.threads));
  const task=chatSaveQueue.catch(()=>{}).then(async()=>{
-  if(!currentChatSession(session))return false;
+  if(!currentChatSession(session)||session.owner===state.sessionRestore?.checkingOwner)return false;
   const result=await api('/ai/chats/save',{owner:session.owner,threads},{signal:AbortSignal.timeout(10000)});
   if(!currentChatSession(session))return false;
   if(result?.saved!==true)throw Error('未收到保存确认');

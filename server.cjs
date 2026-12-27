@@ -21,7 +21,18 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  if(savedSession?.cookie&&Array.isArray(savedSession.checkins))platform.checkins=new Map(savedSession.checkins.filter(x=>x?.owner===savedSession.profile?.id&&/^\d{1,30}$/.test(String(x?.id))&&Date.now()-Number(x.at)<4*60*60*1000).map(x=>[String(x.id),x]));
  if(savedSession?.cookie){for(const item of savedSession.cookie.split(';')){const i=item.indexOf('=');if(i>0)platform.cookies.set(item.slice(0,i).trim(),item.slice(i+1).trim());}}
  const syncAccount=()=>{if(connections.activate(active.profile))onAIConfig(connections.export());};
- const persistSession=()=>{if(stopping)return;homeworkRunner.syncSession();if(active.profile?.id)lastVerifiedOwner=active.profile.id;syncAccount();if(active.profile&&active.cookie())onSession({cookie:active.cookie(),origin:active.origin,profile:active.profile,checkins:[...(active.checkins?.values()||[])]});};
+ const syncSession=()=>{
+  if(stopping)return;
+  homeworkRunner.syncSession();
+  if(active.profile?.id)lastVerifiedOwner=active.profile.id;
+  syncAccount();
+ };
+ const persistSession=()=>{
+  syncSession();
+  if(stopping||!active.profile)return;
+  const cookie=active.cookie();
+  if(cookie)onSession({cookie,origin:active.origin,profile:active.profile,checkins:[...(active.checkins?.values()||[])]});
+ };
  let lastVerifiedOwner=savedSession?.profile?.id||platform.profile?.id||null;
  const active=platform,token=crypto.randomBytes(32).toString('hex');
  let mutation=false,pinQueue=Promise.resolve();
@@ -36,18 +47,31 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   return {data};
  }
  const peers=new Set;let origin='',restoreTimer,restoring=false;const sessionRestore={pending:!!savedSession?.cookie};
- let officialRecovery;
- async function recoverOfficial(source,owner,epoch){
-  if(officialRecovery)return officialRecovery;
-  const pending=require('./lib/session-recovery.cjs').recoverFromOfficial({platform:source,owner,epoch,getCookie:getOfficialCookie,isCurrent:()=>!stopping&&lastVerifiedOwner===owner});
-  officialRecovery=pending;try{return await pending;}finally{if(officialRecovery===pending)officialRecovery=null;}
+ if(getOfficialCookie){
+  active.recoverSession=(owner,epoch)=>require('./lib/session-recovery.cjs').recoverFromOfficial({
+   platform:active,owner,epoch,getCookie:getOfficialCookie,isCurrent:()=>!stopping&&lastVerifiedOwner===owner
+  });
  }
+ const verifySession=()=>active.checkSession(active.profile?.id||lastVerifiedOwner);
  async function restoreSession(){
-  if(stopping||restoring||!sessionRestore.pending)return;restoring=true;
-  const source=active;
-  try{try{await source.loadProfile();}catch(error){if(error.code!==401||!await recoverOfficial(source,lastVerifiedOwner,source.epoch))throw error;}sessionRestore.pending=false;persistSession();emit('state',state());}
-  catch(error){if(error.code===401){sessionRestore.pending=false;source.profile=null;}else if(sessionRestore.pending&&!stopping){clearTimeout(restoreTimer);restoreTimer=setTimeout(()=>restoreSession().catch(()=>{}),Math.min(2147483647,Math.max(10000,error.code===429?(Number(error.retryAt)||Date.now())-Date.now():10000)));restoreTimer.unref?.();}emit('state',state());}
-  finally{restoring=false;}
+  if(stopping||restoring||!sessionRestore.pending)return;
+  restoring=true;
+  try{
+   await verifySession();
+   if(stopping||!sessionRestore.pending)return;
+   sessionRestore.pending=false;
+   emit('state',state());
+  }catch(error){
+   if(stopping||!sessionRestore.pending)return;
+   if(error.code===401){sessionRestore.pending=false;active.profile=null;}
+   else{
+    clearTimeout(restoreTimer);
+    const delay=error.code===429?(Number(error.retryAt)||Date.now())-Date.now():10000;
+    restoreTimer=setTimeout(()=>restoreSession().catch(()=>{}),Math.min(2147483647,Math.max(10000,delay)));
+    restoreTimer.unref?.();
+   }
+   emit('state',state());
+  }finally{restoring=false;}
  }
  function cancelRestore(){if(sessionRestore.pending&&restoring)active.epoch++;sessionRestore.pending=false;clearTimeout(restoreTimer);}
 
@@ -63,7 +87,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  const lessonAI=new WeakMap();
  const classroomSubmitTimers=new Set();
  let streaming=0;
- const canRestart=()=>!mutation&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
+ const canRestart=()=>!mutation&&!active.sessionCheck&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
   lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
   jobs:homeworkRunner.status(),scheduledStart:homeworkRunner.hasScheduledStart(),speech:speechDeployment.status()
  });
@@ -88,14 +112,25 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  }
  // HTTP snapshots and the event stream can reach a window in either order.
  let stateSequence=0;
- const state=()=>{syncAccount();return {stateSequence:++stateSequence,sessionRestore:{...sessionRestore},profile:active.profile,rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};};
+ const state=()=>{
+  syncAccount();
+  const restore={...sessionRestore};
+  const checking=active.sessionCheck;
+  if(!active.profile&&checking?.recovering&&checking.epoch===active.epoch&&checking.owner===lastVerifiedOwner){
+   restore.checkingOwner=checking.owner;
+  }
+  return {stateSequence:++stateSequence,sessionRestore:restore,profile:active.profile,
+   rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};
+ };
  const eventFrame=(kind,data)=>`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
  const emit=(kind,data)=>{const payload=eventFrame(kind,data);for(const p of peers)p.write(payload);};
  const speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
   engine:speech,emit:status=>emit('speech-deployment',status)
  });
  const homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
- const onState=()=>{persistSession();emit('state',state());};
+ // Classroom frames change the view, not the saved credentials. Platform
+ // publishes a session event for verified profiles, cookies and check-ins.
+ const onState=()=>{syncSession();emit('state',state());};
  const onNotice=n=>emit('notice',n);
  async function solveClassroom(input){
   const source=active,lesson=source.lesson,owner=source.profile?.id,epoch=source.epoch;
@@ -269,7 +304,22 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     if(url.pathname.startsWith('/api/homework/')&&(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
      input.owner!==undefined&&String(input.owner)!==String(requestOwner)))return json(res,409,{error:'账号已切换，请重新选择作业'});
     if(standalone&&url.pathname==='/api/shutdown'){json(res,200,{stopped:true});setTimeout(()=>{persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();server.close();server.closeAllConnections();},100);return;}
-    if(url.pathname==='/api/login/cancel'){active.loginAbort?.abort();return json(res,200,{});}
+    if(url.pathname==='/api/login/cancel'){active.cancelLogin();return json(res,200,{});}
+    if(url.pathname==='/api/session/check'){
+     // Verification is coalesced by Platform. Do not hold the mutation lock:
+     // an explicit logout must be able to invalidate an in-flight recovery.
+     const owner=active.profile?.id||lastVerifiedOwner;
+     if(!sessionRestore.pending&&!owner)active.requireLogin();
+     if(requestEpoch!==active.epoch||input.owner!==undefined&&input.owner!==owner)
+      return json(res,409,{error:'账号已切换，请刷新登录状态'});
+     result=await verifySession();
+     if(stopping||!active.profile||result.profile!==active.profile||owner&&active.profile.id!==owner)
+      return json(res,409,{error:'账号已切换，请刷新登录状态'});
+     sessionRestore.pending=false;
+     clearTimeout(restoreTimer);
+     emit('state',state());
+     return json(res,200,result);
+    }
     if(active.profile&&['/api/login/qr','/api/login/poll'].includes(url.pathname)){
      return json(res,409,{error:'请先退出当前账号再重新扫码',code:409});
     }
@@ -375,9 +425,8 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/ai/delete':syncAccount();if(String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().remove(String(input.id));onAIConfig(connections.save());break;
       case '/api/ai/select':syncAccount();result=connections.current().select(input.id);onAIConfig(connections.save());break;
       case '/api/login/qr':cancelRestore();lastVerifiedOwner=null;selectLoginOrigin(input.rainOrigin);result=await active.qr();break;
-      case '/api/session/check':{if(!sessionRestore.pending&&!active.profile&&!lastVerifiedOwner)active.requireLogin();const source=active,owner=source.profile?.id||lastVerifiedOwner,epoch=source.epoch;try{try{result=active.checkSession?await active.checkSession():{profile:await active.loadProfile(),checked:true};}catch(error){if(error.code!==401||!await recoverOfficial(source,owner,epoch))throw error;result={profile:source.profile,checked:true,credentialsUpdated:true,recoveredFromOfficial:true};}sessionRestore.pending=false;clearTimeout(restoreTimer);persistSession();}catch(error){if(!active.profile)emit('state',state());throw error;}break;}
       case '/api/logout':
-       if(input.owner!==undefined&&(input.owner!==requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch)){
+       if(input.owner!==undefined&&(input.owner!==(active.profile?.id||lastVerifiedOwner)||active.epoch!==requestEpoch)){
         return json(res,409,{error:'账号已切换，请重新确认退出登录'});
        }
        cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;

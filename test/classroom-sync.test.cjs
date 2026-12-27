@@ -103,6 +103,26 @@ function renderer(){
   section("$('#room-reconnect').onclick=","$('#leave').onclick="),ui);
  return {ui,calls,request,button:ui.$('#room-reconnect')};
 }
+for(const end of [owner,null,'8']){
+ test('verification keeps the editor but only resumes pending drafts for its owner (result '+end+')',()=>{
+  const {ui}=renderer();
+  let saves=0;
+  ui.chatSession={owner,saved:1,revision:2};
+  ui.scheduleChatSave=()=>{saves++;};
+  ui.state.lesson=lesson();
+  const original=ui.state.profile;
+  ui.render({profile:null,stateSequence:2,lesson:null,sessionRestore:{checkingOwner:owner}});
+  assert.equal(ui.state.profile,original);
+  assert.equal(ui.state.lesson,null);
+  assert.equal(saves,0);
+  ui.render({profile:end?{id:end}:null,stateSequence:3,lesson:null,sessionRestore:{}});
+  assert.equal(ui.state.profile?.id??null,end);
+  assert.equal(saves,end===owner?1:0);
+  ui.render({profile:null,stateSequence:2,sessionRestore:{checkingOwner:owner}});
+  assert.equal(ui.state.profile?.id??null,end);
+  assert.equal(saves,end===owner?1:0);
+ });
+}
 for(const end of ['connected','off','left']){
  test('a delayed enter cannot undo a newer '+end+' event',async()=>{
   const {ui,request,calls}=renderer();
