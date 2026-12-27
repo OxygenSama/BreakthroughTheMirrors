@@ -6,15 +6,11 @@ const {initialWindowBounds,fitWindowBounds}=require('./window-layout.cjs');
 const {createSettingsStore,desktopPreferences}=require('../lib/settings-store.cjs');
 const {canvasColor,createGlassController}=require('./glass.cjs');
 const installed=app.isPackaged&&app.getAppPath().endsWith('.asar');
-if(process.platform==='win32')app.setAppUserModelId('site.pojing.desktop');
-const settingsDirectory=path.join(app.getPath('appData'),'破镜');
-fs.mkdirSync(settingsDirectory,{recursive:true});
-app.setPath('userData',settingsDirectory);
+module.exports = function startDesktop({settingsDirectory, updateStore, boot}) {
 let local,window,tray,updates,glassController,official,log,settingsStore,rememberWindowSize,officialCookie="",quitting=false,homeworkPowerBlocker=null;
 function readSystemDark(){try{return /AppsUseLightTheme\s+REG_DWORD\s+0x0/.test(require('node:child_process').execFileSync('reg.exe',['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize','/v','AppsUseLightTheme'],{encoding:'utf8',windowsHide:true}));}catch{return nativeTheme.shouldUseDarkColors;}}
 function restoreWindow(){window?.setSkipTaskbar(false);if(window?.isMinimized())window.restore();window?.show();window?.focus();}
 function sendToTray(){window?.setSkipTaskbar(true);window?.hide();}
-if(!app.requestSingleInstanceLock())app.quit();else{
 app.on('second-instance',(_event,args)=>{if(!args.includes('--autostart'))restoreWindow();});
 app.whenReady().then(async()=>{
  log=createLogger({rootDir:settingsDirectory,version:require('../package.json').version});
@@ -77,7 +73,7 @@ app.whenReady().then(async()=>{
   if(desktopPrefs.closeAction==='quit'){quitting=true;app.quit();}
   else sendToTray();
  });
- const vault=require('../lib/credential-store.cjs').createCredentialStore({helper:installed?path.join(process.resourcesPath,'app.asar.unpacked/electron/vault.exe'):path.join(__dirname,'vault.exe'),legacyProfiles:storageRoots,legacyDecrypt:buffer=>safeStorage.decryptString(buffer)});
+ const vault=require('../lib/credential-store.cjs').createCredentialStore({helper:installed?path.join(process.resourcesPath,'app.asar.unpacked/electron/vault.exe'):path.join(require('../lib/runtime.cjs').base,'electron','vault.exe'),legacyProfiles:storageRoots,legacyDecrypt:buffer=>safeStorage.decryptString(buffer)});
  const chatClipboard=require('./chat-clipboard.cjs').createChatClipboard(require('electron'));
  ipcMain.handle('chat-copy-text',(_event,text)=>chatClipboard.copyText(text));
  ipcMain.handle('chat-copy-image',(_event,data)=>chatClipboard.copyImage(data));
@@ -155,6 +151,7 @@ app.whenReady().then(async()=>{
   updates=require('./updates.cjs').bindUpdates({
    ipcMain,powerMonitor,shell,window,origin,directory:app.getPath('userData'),vault,
    currentVersion:require('../package.json').version,fetcher:desktopFetch,
+   updateStore,restart:validate=>restart({validate,forUpdate:true}),
    onSaveError:()=>window?.webContents.send('settings-save-error'),
   });
  }
@@ -199,7 +196,7 @@ app.whenReady().then(async()=>{
  ipcMain.handle('official-open',async(_event,value)=>{const started=Date.now();try{const result=await official.open(value);log.write('course.open',{status:'success',duration_ms:Date.now()-started});return result;}catch(error){log.write('course.open',{status:'failure',duration_ms:Date.now()-started});log.error(error);throw error;}});ipcMain.handle('official-bounds',(_event,value)=>official.resize(value));ipcMain.handle('official-hide',()=>official.hide());ipcMain.handle('official-show',(_event,value)=>{official.show(value);});
  nativeTheme.on('updated',()=>window?.webContents.send('system-theme',nativeTheme.shouldUseDarkColors));
  glassController=createGlassController(window,nativeTheme);
- tray=new Tray(appIcon);tray.setToolTip('破镜');const restart=require('./restart.cjs').createRestart({app,getWindow:()=>window,flush:()=>settingsStore?.flush(),args:process.argv.slice(1),onError:error=>{log?.error(error);dialog.showErrorBox('无法重新启动','保存当前会话失败，请稍后重试');}});require('./tray-menu.cjs').bindTrayMenu({tray,screen,menu:Menu.buildFromTemplate([{label:'打开破镜',click:restoreWindow},{label:'重新启动',click:restart},{type:'separator'},{label:'退出破镜',click:()=>{quitting=true;app.quit();}}])});tray.on('double-click',restoreWindow);tray.on('click',restoreWindow);
+ tray=new Tray(appIcon);tray.setToolTip('破镜');const restart=require('./restart.cjs').createRestart({app,getWindow:()=>window,canRestart:()=>local.canRestart(),flush:()=>settingsStore?.flush(),args:process.argv.slice(1),onError:error=>{log?.error(error);dialog.showErrorBox('无法重新启动','保存当前会话失败，请稍后重试');}});require('./tray-menu.cjs').bindTrayMenu({tray,screen,menu:Menu.buildFromTemplate([{label:'打开破镜',click:restoreWindow},{label:'重新启动',click:async()=>{if((await restart()).error==='busy')dialog.showMessageBox(window,{message:'当前仍有任务，请完成后再重启。'});}},{type:'separator'},{label:'退出破镜',click:()=>{quitting=true;app.quit();}}])});tray.on('double-click',restoreWindow);tray.on('click',restoreWindow);
  window.on('close',event=>{if(quitting)return;event.preventDefault();if(!desktopPrefs.closePromptSeen){window.webContents.send('close-requested');return;}if(desktopPrefs.closeAction==='minimize')sendToTray();else{quitting=true;app.quit();}});
  const terms={agreement:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=user_protocol',privacy:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=secret_url'};
  ipcMain.handle('open-terms',(_event,kind)=>{if(!terms[kind])throw Error('链接无效');return require('electron').shell.openExternal(terms[kind]);});
@@ -207,7 +204,13 @@ app.whenReady().then(async()=>{
  window.webContents.on('will-navigate',(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
  window.webContents.on('console-message',details=>{if(details.level==='error'){let file='unknown';try{file=path.basename(new URL(details.sourceId).pathname);}catch{}log.write('renderer.error',{file,line:details.lineNumber});}});
  window.webContents.on('render-process-gone',(_event,details)=>{log.error({name:'Error'},{source:'renderer'});dialog.showErrorBox('破镜页面异常','页面进程已退出，请重新打开破镜。');});window.webContents.on('did-fail-load',()=>log.error({name:'Error'},{source:'renderer'}));
- await window.loadURL(origin);updates?.start();log.write('app.ready');if(!process.argv.includes('--autostart')){window.show();window.focus();}window.on('closed',()=>{window=null;app.quit();});
+ await window.loadURL(origin);
+ if(boot?.trial){
+  const loaded=await window.webContents.executeJavaScript('Promise.resolve(window.pojingApplicationReady).then(value=>value===true)');
+  if(!loaded)throw Error('更新页面未能启动，请重新打开破镜以恢复上一版本。');
+  updateStore.healthy();
+ }
+ updates?.start();log.write('app.ready');if(!process.argv.includes('--autostart')){window.show();window.focus();}window.on('closed',()=>{window=null;app.quit();});
 }).catch(error=>{log?.error(error,{source:'startup'});dialog.showErrorBox('破镜启动失败',error.message);app.quit();});
 process.on('uncaughtExceptionMonitor',error=>log?.error(error,{source:'uncaught'}));
 app.on('before-quit',()=>{updates?.stop();try{rememberWindowSize?.();settingsStore?.flush();}catch(error){log?.error(error);}log?.write('app.quit');quitting=true;local?.server.closeAllConnections();local?.server.close();});

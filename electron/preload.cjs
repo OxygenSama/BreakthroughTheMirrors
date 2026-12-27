@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('pojingDesktop',{
  updateStatus:()=>ipcRenderer.invoke('updates-status'),
  enableUpdates:enabled=>ipcRenderer.invoke('updates-enable',enabled),
  checkUpdates:()=>ipcRenderer.invoke('updates-check'),
+ installUpdate:()=>ipcRenderer.invoke('updates-install'),
+ restartForUpdate:()=>ipcRenderer.invoke('updates-restart'),
  openRelease:()=>ipcRenderer.invoke('updates-open'),
  setUpdateAccess:value=>ipcRenderer.invoke('updates-access',value),
  onUpdateChange:callback=>{

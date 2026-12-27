@@ -1,2 +1,33 @@
-function createRestart({app,getWindow,flush,args,onError,execPath}){let restarting=false;return async()=>{if(restarting)return;restarting=true;try{const window=getWindow();if(window&&!window.isDestroyed())await window.webContents.executeJavaScript('window.pojingPrepareRestart ? window.pojingPrepareRestart() : true');await flush();app.relaunch({args:args.filter(a=>a!=='--autostart'),...(execPath?{execPath}:{})});app.quit();}catch(error){restarting=false;onError(error);}};}
-module.exports={createRestart};
+'use strict';
+
+function createRestart({app, getWindow, flush, args, onError, execPath, canRestart = () => true}) {
+  let restarting = false;
+  return async function restart({validate, forUpdate = false} = {}) {
+    if (restarting) return {error:'busy'};
+    restarting = true;
+    let launched = false;
+    try {
+      if (!canRestart()) return {error:'busy'};
+      if (validate && !validate()) return {error:'unavailable'};
+      const window = getWindow();
+      if (window && !window.isDestroyed()) {
+        const saved = await window.webContents.executeJavaScript(
+          'window.pojingPrepareRestart ? window.pojingPrepareRestart() : false');
+        if (saved === false) return {error:'busy'};
+      } else if (forUpdate) return {error:'unavailable'};
+      await flush();
+      if (!canRestart()) return {error:'busy'};
+      if (validate && !validate()) return {error:'unavailable'};
+      app.relaunch({args:args.filter(a => a !== '--autostart'), ...(execPath ? {execPath} : {})});
+      launched = true;
+      app.quit();
+      return {error:''};
+    } catch (error) {
+      if (!forUpdate) onError(error);
+      return {error:'failed'};
+    } finally {
+      if (!launched) restarting = false;
+    }
+  };
+}
+module.exports = {createRestart};

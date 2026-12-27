@@ -8,12 +8,37 @@
   network:'暂时无法连接 GitHub', timeout:'连接 GitHub 超时', redirect:'发布地址发生变化',
   'invalid-version':'当前版本号无法识别', response:'发布数据格式异常', incomplete:'未能核对全部版本',
   aborted:'已取消检查', storage:'本机无法保存授权', busy:'检查中，请稍后再试',
-  'invalid-token':'请填写有效的 GitHub 访问令牌'
+  'invalid-token':'请填写有效的 GitHub 访问令牌',
+  asset:'发布的更新包无效', integrity:'更新包校验失败', signature:'无法验证更新包签名',
+  runtime:'当前运行环境不支持此更新包，请查看发布页'
  };
- const errorText=code=>errors[code]||'检查失败，请稍后再试';
+ const errorText=code=>Object.hasOwn(errors,code)?errors[code]:'检查失败，请稍后再试';
+ const installing=phase=>['downloading','verifying','installing'].includes(phase);
+ function percent({done,total}){
+  if(!Number.isFinite(done)||!Number.isFinite(total)||total<=0)return null;
+  return Math.min(100,Math.max(0,Math.floor(100*done/total)));
+ }
  function describe(state){
-  const {enabled,checking,lastCheckedAt,nextCheckAt,available,retryAt,error}=state;
-  const schedule=enabled?'每天检查一次，发现新版时提醒':'已关闭，仍可手动检查';
+  const {enabled,checking,lastCheckedAt,nextCheckAt,available,retryAt,error,installation}=state;
+  const phase=installation?.phase,version=installation?.version||available?.version;
+  const label=version?' '+version:'';
+  const reason=error||installation?.error;
+  if(phase==='downloading'){
+   const progress=percent(installation);
+   return {status:'正在下载'+label+(progress===null?'…':' · '+progress+'%'),detail:''};
+  }
+  if(phase==='verifying')return {status:'正在验证更新包'+label+'…',detail:''};
+  if(phase==='installing')return {status:'正在安装'+label+'…',detail:''};
+  if(phase==='ready')return {status:'已安装'+label,detail:'重启破镜后生效'};
+  if(phase==='rollback'&&!checking&&!error)return {status:'已恢复到上一版本',detail:'新版本'+label+' 未能正常启动'};
+  if(phase==='failed'&&!checking){
+   const detail=reason==='storage'?'无法保存更新文件，请检查磁盘空间和写入权限':
+    Object.hasOwn(errors,reason)?errors[reason]:'请稍后重试';
+   const retry=reason==='rate-limit'&&retryAt?'，请在 '+time(retryAt)+' 后重试':'';
+   return {status:version?'安装'+label+' 失败':'安装失败',detail:detail+retry};
+  }
+  if(phase==='manual'&&!checking&&!error)return {status:'发现新版'+label,
+   detail:reason==='runtime'?errors.runtime:'此版本需要手动安装'};
   let status=lastCheckedAt?'已是最新版本':'尚未检查更新';
   let detail=lastCheckedAt?'上次检查 '+time(lastCheckedAt):'更新来源为 GitHub Releases';
   if(available)status='发现新版 '+available.version;
@@ -23,54 +48,151 @@
    detail=[available?errorText(error):'',retry].filter(Boolean).join(' · ');
   }
   if(checking){status='正在检查更新…';detail=lastCheckedAt?'上次检查 '+time(lastCheckedAt):'正在连接 GitHub';}
-  return {status,detail,schedule};
+  return {status,detail};
  }
 
- function bind({desktop,toast,showAnimated,dismissAnimated}){
+ function bind({desktop,toast,showAnimated,dismissAnimated,canPromptUpdate=()=>true}){
   const $=id=>document.getElementById(id);
   const toggle=$('automatic-updates'),check=$('check-updates'),release=$('view-release'),access=$('update-access');
   const dialog=$('update-dialog'),input=$('update-token'),form=$('update-form'),error=$('update-access-error');
+  const action=$('update-action'),progress=$('update-progress'),ready=$('update-ready-dialog');
+  const later=$('update-later'),restart=$('update-restart');
   let state,manual=false,saving=false,generation=0;
+  let restarting=false,promptTimer,rollbackShown=false;
+  const deferred=new Set();
+  const supported=()=>!!state.installation&&typeof desktop.installUpdate==='function'&&typeof desktop.restartForUpdate==='function';
+  const readyVersion=()=>supported()&&state.installation.phase==='ready'?state.installation.version:'';
+
+  function dismissReady(){
+   if(restarting)return;
+   deferred.add($('update-ready-version').textContent);
+   clearTimeout(promptTimer);
+   promptTimer=null;
+   dismissAnimated('#update-ready-dialog');
+  }
+  // A ready snapshot may arrive during onboarding, while editing, or while the
+  // window is in the tray. Recheck only while a prompt is pending or visible.
+  function checkPrompt(){
+   promptTimer=null;
+   const version=readyVersion();
+   if(restarting||!version||deferred.has(version))return;
+   const busy=saving||!canPromptUpdate()||document.querySelector('dialog[open]:not(#update-ready-dialog)');
+   if(ready.open){
+    if(busy||$('update-ready-version').textContent!==version)dismissAnimated('#update-ready-dialog');
+   }else if(!busy&&!document.hidden&&document.hasFocus()&&
+     !document.querySelector('[popover]:popover-open:not(#toast-stack)')&&
+     !document.activeElement?.matches('textarea,input:not([type=checkbox]),select,[contenteditable=true]')){
+    $('update-ready-version').textContent=version;
+    showAnimated('#update-ready-dialog');
+   }
+   promptTimer=setTimeout(checkPrompt,1500);
+  }
+  function syncPrompt(){
+   const version=readyVersion();
+   if(version&&!deferred.has(version)){
+    if(!promptTimer&&!restarting)promptTimer=setTimeout(checkPrompt,500);
+   }else{
+    clearTimeout(promptTimer);
+    promptTimer=null;
+    if(ready.open)dismissAnimated('#update-ready-dialog');
+   }
+  }
+  later.onclick=dismissReady;
+  ready.addEventListener('cancel',event=>{event.preventDefault();dismissReady();});
+  root.pojingMotion.attachOutsideDismiss(ready,dismissReady);
+
+  function syncControls(){
+   const phase=state.installation?.phase,working=installing(phase);
+   const busy=state.checking||working||manual||restarting||saving;
+   check.disabled=access.disabled=action.disabled=busy;
+   check.textContent=state.checking&&!working?'检查中…':'检查更新';
+   let label='';
+   if(supported()){
+    if(phase==='ready')label='立即重启';
+    else if(phase==='failed'||phase==='rollback')label='重试安装';
+    else if(phase==='idle'&&state.available)label='安装更新';
+   }
+   action.hidden=!label;
+   action.textContent=label;
+   release.hidden=!!label||working||(!state.available&&state.error!=='access'&&phase!=='manual');
+   release.textContent=state.available||phase==='manual'?'查看新版':'发布页';
+   release.className=state.available||phase==='manual'?'primary':'secondary';
+   restart.disabled=later.disabled=restarting;
+  }
 
   function render(next,notify=false){
    state=next;
-   const {status,detail,schedule}=describe(state);
+   const {status,detail}=describe(state);
+   const phase=state.installation?.phase;
    $('updates').hidden=false;
+   $('automatic-updates-label').textContent=supported()?'自动更新':'自动检查更新';
    toggle.checked=state.enabled;
-   $('updates-schedule').textContent=schedule;
    $('update-status').textContent=status;
    $('update-time').textContent=detail;
-   $('update-time').hidden=!detail;
-   check.disabled=state.checking||manual;
-   check.textContent=state.checking?'检查中…':'检查更新';
+   const hideTiming=state.error==='access'&&!state.hasToken&&!state.checking;
+   $('update-time').hidden=!detail||hideTiming;
+   $('update-status').title=hideTiming?detail:'';
+   progress.hidden=!installing(phase);
+   const value=phase==='downloading'?percent(state.installation):null;
+   if(value===null)progress.removeAttribute('value');
+   else progress.value=value;
    access.hidden=!state.hasToken&&state.error!=='access';
-   access.disabled=state.checking;
    access.textContent=state.hasToken?'管理授权':'私库授权';
-   release.hidden=!state.available&&state.error!=='access';
-   release.textContent=state.available?'查看新版':'发布页';
-   release.className=state.available?'primary':'secondary';
-   if(notify&&state.available&&!manual&&!saving)toast('发现新版 '+state.available.version+'，可在「关于破镜」查看');
+   syncControls();
+   syncPrompt();
+   if(phase==='rollback'&&!rollbackShown){
+    rollbackShown=true;
+    toast('新版本未能正常启动，已恢复到上一版本，可在「关于破镜」重试安装');
+   }else if(notify&&state.available&&!manual&&!saving&&(!supported()||phase==='manual')){
+    toast('发现新版 '+state.available.version+'，可在「关于破镜」查看');
+   }
   }
   desktop.onUpdateChange((next,notify)=>{generation++;render(next,notify);});
-  const initial=generation;
-  desktop.updateStatus().then(value=>{if(generation===initial)render(value);}).catch(()=>toast('无法读取更新设置'));
+  async function refresh(){
+   const initial=generation;
+   try{const next=await desktop.updateStatus();if(generation===initial)render(next);}
+   catch{toast('无法读取更新设置');}
+  }
+  refresh();
   toggle.onchange=async()=>{
    toggle.disabled=true;
-   try{render(await desktop.enableUpdates(toggle.checked));}
+   const initial=generation;
+   try{const next=await desktop.enableUpdates(toggle.checked);if(initial===generation)render(next);}
    catch{toggle.checked=state.enabled;toast('无法保存更新设置');}
    finally{toggle.disabled=false;}
   };
-  check.onclick=async()=>{
-   if(manual||state.checking)return;
+  async function run(install){
+   if(manual||state.checking||installing(state.installation?.phase)||restarting||saving)return;
    manual=true;
-   check.disabled=true;
+   syncControls();
+   const initial=generation;
    try{
-    const result=await desktop.checkUpdates();
-    render(result);
-    toast(result.error?errorText(result.error):describe(result).status);
-   }catch{toast('暂时无法检查更新');}
-   finally{manual=false;check.disabled=state.checking;}
-  };
+    const result=await (install?desktop.installUpdate():desktop.checkUpdates());
+    if(initial===generation)render(result);
+    const phase=state.installation?.phase;
+    if(phase==='failed')toast(describe(state).detail);
+    else if(phase!=='ready'&&!installing(phase))toast(state.error?errorText(state.error):describe(state).status);
+   }catch{toast(install?'暂时无法安装更新':'暂时无法检查更新');}
+   finally{manual=false;syncControls();}
+  }
+  async function restartNow(){
+   if(restarting||!readyVersion())return;
+   restarting=true;
+   syncControls();
+   let reason;
+   try{
+    reason=canPromptUpdate()?(await desktop.restartForUpdate()).error:'busy';
+    if(reason==='')return;
+   }catch{reason='failed';}
+   restarting=false;
+   syncControls();
+   if(ready.open)dismissReady();
+   if(reason==='unavailable')refresh();
+   toast(reason==='busy'?'当前任务尚未结束，请稍后重启':reason==='unavailable'?'更新尚未就绪，请重新检查':'无法重启，请稍后重试');
+  }
+  restart.onclick=restartNow;
+  check.onclick=()=>run(false);
+  action.onclick=()=>readyVersion()?restartNow():run(true);
   release.onclick=()=>desktop.openRelease().catch(()=>toast('无法打开 GitHub 发布页'));
 
   const dismiss=()=>{
@@ -99,15 +221,17 @@
    error.hidden=true;
    let done=false;
    try{
+    const initial=generation;
     const pending=desktop.setUpdateAccess(remove?null:input.value.trim());
     input.value='';
     const result=await pending;
-    if(result.state)render(result.state);
+    if(result.state&&initial===generation)render(result.state);
     if(result.error)showError(errorText(result.error));
     else{done=true;toast(remove?'已移除本机授权':'授权已保存，'+describe(result.state).status);}
    }catch{showError('暂时无法更改授权');}
    finally{
     saving=false;
+    syncControls();
     for(const control of form.elements)control.disabled=false;
     $('update-save').textContent='验证并保存';
     if(done)dismiss();

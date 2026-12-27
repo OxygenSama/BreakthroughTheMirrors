@@ -141,7 +141,7 @@ test('a late phone answer response after leaving cannot update the old or new ro
  assert.equal(p.lessonAnswerSync,null);
 });
 function classroomInteraction(){
- const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
+ const {create}=require('../public/classroom-messages.js');
  const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');
  const state={profile:{id:'7'},lesson:{id:'41'},connection:'connected'};
  const pending=Promise.withResolvers(),messages=[],requests=[],nodes=new Map();
@@ -159,11 +159,9 @@ function classroomInteraction(){
   tab.attrs=Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(m=>[m[1],m[2]]));
   if(tab.attrs['aria-controls'])tabs.push(tab);
  }
- const context={state,$,$$:()=>tabs,document:{getElementById:id=>$('#'+id)},
-  toast:msg=>messages.push(msg),api:(path,data)=>{requests.push({path,...data});return pending.promise;}};
- vm.runInNewContext(source.slice(source.indexOf('let sendingContribution='),source.indexOf('function attachPagerDrag(')),context);
- context.selectClassroomTab();
- return {$,state,pending,messages,requests,get focus(){return focused;}};
+ const messagesUI=create({getState:()=>state,$,tabs,
+  toast:msg=>messages.push(msg),api:(path,data)=>{requests.push({path,...data});return pending.promise;}});
+ return {$,state,pending,messages,requests,refresh:messagesUI.refresh,get focus(){return focused;}};
 }
 test('disabled danmu explains the fallback without switching tabs or clearing a draft',()=>{
  const f=classroomInteraction(),$=f.$,disabled=$('#classroom-danmu-tab');
@@ -193,12 +191,12 @@ test('a pending contribution cannot be sent twice or clear a newer draft',async(
   if(changeLesson)f.state.lesson.id='42';
   else input.value='下一条草稿';
   f.pending.resolve();await result;
-  assert.equal(input.value,changeLesson?'一条投稿':'下一条草稿');
+  assert.equal(input.value,changeLesson?'':'下一条草稿');
   assert.equal($('#contribution-send').disabled,false);
   assert.deepEqual(f.messages,changeLesson?[]:['投稿已发送']);
  }
 });
-test('classroom contributions use a dedicated endpoint and unavailable danmu has no write method',async()=>{
+test('classroom contributions use their dedicated endpoint even when danmu is unavailable',async()=>{
  const calls=[];
  const p=new Platform({fetcher:async(url,options)=>{
   calls.push({url,headers:options.headers,body:JSON.parse(options.body)});
@@ -207,7 +205,7 @@ test('classroom contributions use a dedicated endpoint and unavailable danmu has
  p.profile={id:'7'};
  p.connection='connected';
  p.lesson={id:'1',events:[],bearer:'synthetic'};
- assert.equal(p.sendDanmu,undefined);
+ await assert.rejects(p.sendDanmu('弹幕'),/弹幕状态/);
  await p.contribute('文字投稿');
  assert.equal(calls[0].url,new URL('/api/v3/lesson/tougao/add',p.origin).href);
  assert.deepEqual(calls[0].body,{content:'文字投稿',picture:''});
@@ -215,6 +213,72 @@ test('classroom contributions use a dedicated endpoint and unavailable danmu has
  p.connection='offline';
  await assert.rejects(p.contribute('文字'),/连接课堂/);
  assert.equal(calls.length,1);
+});
+test('danmu only enables with a connected, explicitly open room and uses the teacher presentation',async()=>{
+ const f=classroomInteraction(),$=f.$,tab=$('#classroom-danmu-tab'),field=$('#danmu-text');
+ f.state.lesson.danmuEnabled=true;
+ f.refresh();
+ assert.equal(tab.attrs['aria-disabled'],'true');
+ Object.assign(f.state.lesson,{presentationId:'11',teacherPresentationId:'19'});
+ f.refresh();
+ assert.equal(tab.attrs['aria-disabled'],'false');
+ $('.classroom-tabs').onkeydown({target:$('#classroom-answers-tab'),key:'ArrowRight',preventDefault(){}});
+ assert.equal(f.focus,'#classroom-danmu-tab');
+ const submit=()=>$('#danmu-form').onsubmit({preventDefault(){}});
+ field.value='  这是一条弹幕  ';
+ field.oninput();
+ assert.equal($('#danmu-send').disabled,false);
+ const sent=submit();
+ assert.equal($('#danmu-send').disabled,true);
+ await submit();
+ assert.deepEqual(f.requests,[{path:'/classroom/danmu',owner:'7',lessonId:'41',presentationId:'19',content:'这是一条弹幕'}]);
+ field.value='下一条';
+ f.pending.resolve({accepted:true});
+ await sent;
+ assert.deepEqual(f.messages,['弹幕已提交']);
+ assert.equal(field.value,'下一条');
+ f.state.connection='reconnecting';f.refresh();
+ assert.equal($('#classroom-answers-tab').attrs['aria-selected'],'true');
+ assert.equal(tab.attrs['aria-disabled'],'true');
+ await submit();
+ assert.equal(f.requests.length,1);
+ assert.equal(field.value,'下一条');
+ f.state.profile.id='8';f.refresh();
+ assert.equal(field.value,'');
+});
+test('ambiguous responses keep the draft and stale classroom replies cannot clear newer drafts',async()=>{
+ for(const mode of ['rejected','network','stale','success']){
+  const f=classroomInteraction(),$=f.$,input=$('#danmu-text');
+  Object.assign(f.state.lesson,{danmuEnabled:true,teacherPresentationId:'21'});f.refresh();
+  $('#classroom-danmu-tab').onclick();
+  input.value='原稿';
+  const sent=$('#danmu-form').onsubmit({preventDefault(){}});
+  if(mode==='stale'){
+   f.state.lesson=null;f.refresh();
+   f.state.lesson={id:'41',danmuEnabled:true,teacherPresentationId:'21'};f.refresh();
+   input.value='原稿';
+  }
+  if(mode==='network')f.pending.reject(new Error('network'));
+  else f.pending.resolve({accepted:mode!=='rejected'});
+  await sent;
+  assert.equal(f.requests.length,1);
+  assert.equal(input.value,mode==='success'?'':'原稿');
+  if(mode==='stale')assert.equal(f.messages.length,0);
+  else assert.match(f.messages.at(-1),mode==='success'?/已提交/:/未确认/);
+ }
+});
+test('closed, disconnected and oversized danmu drafts make no network request',async()=>{
+ const f=classroomInteraction(),$=f.$;
+ Object.assign(f.state.lesson,{presentationId:'3',danmuEnabled:false});f.refresh();
+ $('#classroom-danmu-tab').onclick();
+ assert.match(f.messages[0],/尚未开启/);
+ f.state.lesson.danmuEnabled=true;f.refresh();
+ for(const text of ['   ','文'.repeat(51)]){
+  $('#danmu-text').value=text;$('#danmu-text').oninput();
+  assert.equal($('#danmu-send').disabled,true);
+  await $('#danmu-form').onsubmit({preventDefault(){}});
+ }
+ assert.deepEqual(f.requests,[]);
 });
 test('the live newdanmu broadcast shows in classroom activity without replaying fetched messages',()=>{
  const p=new Platform;
@@ -224,6 +288,7 @@ test('the live newdanmu broadcast shows in classroom activity without replaying 
  assert.deepEqual(p.lesson.events.map(event=>event.message),['弹幕：课堂弹幕']);
  p.handle({op:'danmu',danmu:true,content:' 新留言 '});
  assert.equal(p.lesson.events[0].message,'弹幕：新留言');
+ assert.equal(p.publicLesson().danmuEnabled,null);
 });
 test('repeated load errors are coalesced instead of flooding classroom activity',()=>{const p=new Platform;p.lesson={events:[]};p.note('服务器返回了非 JSON 内容');p.note('服务器返回了非 JSON 内容');assert.equal(p.lesson.events.length,1);});
 test('course and real exam identity merge sources without merging equal titles from distinct papers',()=>{const items=[{id:'42:leaf',courseId:'42',type:5,title:'试卷',resourceId:'11',completed:true},{id:'42:exam:11',source:'classroom-exam',courseId:'42',examId:'11',type:5,title:'试卷',completed:true},{id:'42:exam:12',source:'classroom-exam',courseId:'42',examId:'12',type:5,title:'试卷'},{id:'43:exam:11',source:'classroom-exam',courseId:'43',examId:'11',type:5,title:'试卷'}];const merged=mergeActivities(items);assert.equal(merged.length,3);assert(merged.find(x=>x.id==='42:exam:11').completed);});

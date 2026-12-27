@@ -93,7 +93,7 @@
   confirm.onclick=()=>action('deploy');
   later.onclick=()=>action('skip');
   dialog.addEventListener('cancel',event=>{event.preventDefault();action('skip');});
-  return {sync,refresh,offer};
+  return {sync,refresh,offer,isBusy:()=>busy||!!live?.required||live?.phase==='deploying'};
  }
  root.pojingSpeechUI={create};
 })(globalThis);

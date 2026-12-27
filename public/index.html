@@ -127,6 +127,15 @@
 <button id="speech-setting-deploy" class="secondary" type="button">部署</button>
 </div>
 </div>
+<div class="card appearance-card">
+<h2>个性化</h2><label class="setting-row">外观模式<select id="appearance-mode" aria-label="外观模式"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+<div class="setting-row"><span>主题色</span>
+<div class="theme-swatches" role="group" aria-label="主题色"><button type="button" data-theme-color="pink" title="浅粉" aria-label="浅粉"></button><button type="button" data-theme-color="lavender" title="浅紫" aria-label="浅紫"></button><button type="button" data-theme-color="blue" title="浅蓝" aria-label="浅蓝"></button><button type="button" data-theme-color="peach" title="浅杏" aria-label="浅杏"></button></div></div>
+<div class="setting-row"><span id="glass-setting-label">亚克力效果（实验室功能）</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
+<div class="card connection-card">
+<h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
+</div>
+<div class="settings-column">
 <div class="card api-card">
 <div class="api-heading"><h2>API 设置</h2><button id="api-help" type="button" aria-label="配置 API 连接" title="配置 API 连接" aria-haspopup="dialog" aria-controls="api-help-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.25"/><path d="M9.65 9a2.4 2.4 0 0 1 4.7.65c0 1.5-2.35 1.9-2.35 3.65m0 3.15h.01"/></svg></button></div><p id="api-account-hint" class="muted">登录后可添加连接</p>
 <fieldset id="api-account-controls" disabled>
@@ -140,29 +149,25 @@
 </form>
 <div class="api-actions"><button class="secondary" form="ai-form" type="submit">保存配置</button><button id="ai-test" class="secondary" type="button">测试连接</button></div>
 </fieldset>
-</div></div>
-<div class="settings-column">
-<div class="card appearance-card">
-<h2>个性化</h2><label class="setting-row">外观模式<select id="appearance-mode" aria-label="外观模式"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
-<div class="setting-row"><span>主题色</span>
-<div class="theme-swatches" role="group" aria-label="主题色"><button type="button" data-theme-color="pink" title="浅粉" aria-label="浅粉"></button><button type="button" data-theme-color="lavender" title="浅紫" aria-label="浅紫"></button><button type="button" data-theme-color="blue" title="浅蓝" aria-label="浅蓝"></button><button type="button" data-theme-color="peach" title="浅杏" aria-label="浅杏"></button></div></div>
-<div class="setting-row"><span id="glass-setting-label">亚克力效果（实验室功能）</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
-<div class="card connection-card">
-<h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
+</div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span id="about-version">0.2.228</span></div>
+<h2>关于破镜</h2><span id="about-version">0.2.229</span></div>
 <div id="updates" hidden>
 <div class="setting-row">
-<div class="update-copy"><span id="automatic-updates-label">自动检查更新</span><p class="muted small" id="updates-schedule"></p></div>
-<input type="checkbox" role="switch" id="automatic-updates" aria-labelledby="automatic-updates-label" aria-describedby="updates-schedule">
+<span id="automatic-updates-label">自动检查更新</span>
+<input type="checkbox" role="switch" id="automatic-updates" aria-labelledby="automatic-updates-label">
 </div>
 <div class="update-info">
-<div class="update-copy" role="status"><p id="update-status"></p><p class="muted small" id="update-time"></p></div>
+<div class="update-copy">
+<div role="status"><p id="update-status"></p><p class="muted small" id="update-time"></p></div>
+<progress id="update-progress" class="task-progress-bar" aria-label="更新进度" max="100" hidden></progress>
+</div>
 <div class="update-actions">
 <button type="button" id="update-access" aria-haspopup="dialog" aria-controls="update-dialog" hidden>私库授权</button>
 <button type="button" id="check-updates" class="secondary">检查更新</button>
 <button type="button" id="view-release" class="primary" hidden>查看新版</button>
+<button type="button" id="update-action" class="primary" hidden>安装更新</button>
 </div>
 </div>
 </div>
@@ -172,6 +177,12 @@
 </details>
 <details>
 <summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.229</h3></div>
+<p>自动更新可在后台安装，完成后再选择重启时间。个性化已移回左栏，界面文字稍微加粗。</p>
+<p>老师开启弹幕后可在随堂互动中发送。网络中断或未收到明确回执时会保留草稿。</p>
+<p>联网问答会核对指定网站、版本与原文链接，减少无关引用。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.228</h3></div>
 <p>在「关于破镜」中检查更新，并管理自动提醒和私库授权。</p>
@@ -191,13 +202,18 @@
 <h2>随堂互动</h2><span class="badge" id="problem-count" aria-hidden="false">0 题</span></div>
 <div class="classroom-tabs" role="tablist" aria-label="随堂互动">
 <button type="button" id="classroom-answers-tab" role="tab" aria-controls="classroom-answers" aria-selected="true">答题</button>
-<button type="button" id="classroom-danmu-tab" role="tab" aria-disabled="true" aria-description="暂不可用，请前往官方小程序发送弹幕" aria-selected="false" tabindex="-1">弹幕</button>
+<button type="button" id="classroom-danmu-tab" role="tab" aria-controls="classroom-danmu" aria-disabled="true" aria-description="暂不可用，请前往官方小程序发送弹幕" aria-selected="false" tabindex="-1">弹幕</button>
 <button type="button" id="classroom-contribution-tab" role="tab" aria-controls="classroom-contribution" aria-selected="false" tabindex="-1">投稿</button>
 </div>
 <div id="room-interaction-scroll"><div id="classroom-answers" role="tabpanel" aria-labelledby="classroom-answers-tab">
 <div id="problem-pagination" class="problem-pagination hidden"><div class="problem-position"><span id="problem-page-count"></span><span id="problem-status" class="problem-status"></span><span id="problem-kind" class="small hidden">投票</span></div><button id="prev-problem" class="secondary" type="button" aria-label="上一题" title="上一题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5-7 7 7 7"/></svg></button><button id="next-problem" class="secondary" type="button" aria-label="下一题" title="下一题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10 5 7 7-7 7"/></svg></button></div>
 <div id="problems"></div></div>
 
+<div id="classroom-danmu" class="classroom-message-body hidden" role="tabpanel" aria-labelledby="classroom-danmu-tab">
+<form id="danmu-form" novalidate>
+<textarea id="danmu-text" rows="3" maxlength="50" placeholder="输入弹幕内容" aria-label="弹幕内容" aria-describedby="danmu-count" required disabled></textarea>
+<div class="danmu-actions"><span class="muted small" id="danmu-count">0/50</span><button type="submit" id="danmu-send" class="secondary" disabled>发送弹幕</button></div>
+</form></div>
 <div id="classroom-contribution" class="classroom-message-body hidden" role="tabpanel" aria-labelledby="classroom-contribution-tab">
 <form id="contribution-form" novalidate><textarea id="contribution-text" rows="3" maxlength="5000" placeholder="输入投稿内容" aria-label="投稿内容" required></textarea><button id="contribution-send" class="secondary">发送投稿</button>
 </form></div>
@@ -207,7 +223,6 @@
 <button id="update-close" class="close" type="button" aria-label="关闭授权设置">×</button>
 <h2 id="update-title">GitHub 私库授权</h2>
 <p id="update-help">在 <a href="https://github.com/settings/personal-access-tokens/new?name=BreakthroughTheMirrors+updates&amp;target_name=OxygenSama&amp;contents=read" target="_blank" rel="noopener noreferrer">GitHub 创建只读令牌</a>，仅选择 BreakthroughTheMirrors 仓库，权限设为 Contents 只读。</p>
-<p class="muted small">验证通过后，令牌会加密保存在本机。也可跳过授权，直接在浏览器查看发布页。</p>
 <label for="update-token">访问令牌</label>
 <input type="password" id="update-token" placeholder="github_pat_…" autocomplete="off" spellcheck="false" maxlength="512" aria-describedby="update-access-error">
 <p role="status" class="small" id="update-access-error" hidden></p>
@@ -217,6 +232,15 @@
 <button type="submit" class="primary" id="update-save">验证并保存</button>
 </div>
 </form></dialog>
+<dialog id="update-ready-dialog" aria-labelledby="update-ready-title" aria-describedby="update-ready-body">
+<div class="dialog-body">
+<h2 id="update-ready-title">已安装破镜 <span id="update-ready-version"></span></h2>
+<p id="update-ready-body">重启后即可使用新版本。</p>
+<div class="dialog-actions">
+<button type="button" class="secondary" id="update-later" autofocus>稍后</button>
+<button type="button" class="primary" id="update-restart">立即重启</button>
+</div>
+</div></dialog>
 <dialog id="api-help-dialog" aria-labelledby="api-help-title">
 <div class="dialog-body">
 <button id="api-help-close" class="close" type="button" aria-label="关闭配置说明">×</button>
@@ -382,4 +406,4 @@
 <h2 id="notification-detail-title"></h2><button type="button" id="notification-detail-close" class="close" aria-label="关闭">×</button></div>
 <div id="notification-detail-body"></div>
 </div></dialog>
-<div id="toast-stack" class="toast-stack" popover="manual" role="region" aria-label="提示" aria-live="polite" aria-relevant="additions"></div><script src="/selects.js"></script><script src="/ai-policy.js"></script><script src="/form-validation.js"></script><script src="/settings.js"></script><script src="/notice.js"></script><script src="/ui-motion.js"></script><script src="/course-pins.js"></script><script src="/checkin-schedule.js"></script><script src="/katex.min.js"></script><script src="/purify.min.js"></script><script src="/chat-view.js"></script><script src="/chat-progress.js"></script><script src="/chat-files.js"></script><script src="/classroom-questions.js"></script><script src="/homework-paper.js"></script><script src="/acrylic.js"></script><script src="/speech-deployment.js"></script><script src="/updates.js"></script><script src="/app.js"></script></body></html>
+<div id="toast-stack" class="toast-stack" popover="manual" role="region" aria-label="提示" aria-live="polite" aria-relevant="additions"></div><script src="/selects.js"></script><script src="/ai-policy.js"></script><script src="/form-validation.js"></script><script src="/settings.js"></script><script src="/notice.js"></script><script src="/ui-motion.js"></script><script src="/course-pins.js"></script><script src="/checkin-schedule.js"></script><script src="/katex.min.js"></script><script src="/purify.min.js"></script><script src="/chat-view.js"></script><script src="/chat-progress.js"></script><script src="/chat-files.js"></script><script src="/classroom-questions.js"></script><script src="/classroom-messages.js"></script><script src="/homework-paper.js"></script><script src="/acrylic.js"></script><script src="/speech-deployment.js"></script><script src="/updates.js"></script><script src="/app.js"></script></body></html>

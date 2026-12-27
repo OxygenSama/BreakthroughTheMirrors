@@ -39,10 +39,13 @@ test('the UI uses native Apple selection first and bundles licensed variable tex
  });
  assert.deepEqual([...new Set(cssFiles)].sort(),assets);
  for(const kind of ['ui','chat']){
-  assert.equal(weights.get(kind+' 100 499'),kind==='chat'?520:500);
-  assert.equal(weights.get(kind+' 500 599'),550);
-  assert.equal(weights.get(kind+' 600 900'),640);
+  assert.equal(weights.get(kind+' 100 499'),kind==='chat'?550:530);
+  assert.equal(weights.get(kind+' 500 599'),580);
+  assert.equal(weights.get(kind+' 600 900'),670);
  }
+ assert.match(sheet,/--weight-text:\s*430;/);
+ assert.match(sheet,/--weight-medium:\s*530;/);
+ assert.match(sheet,/--weight-emphasis:\s*630;/);
  for(const name of ['SanGrotesque','Inter','SourceHanSansCN']){
   const license=fs.readFileSync(path.join(assetDir,name+'-OFL.txt'),'utf8');
   assert.match(license,/Copyright/i);

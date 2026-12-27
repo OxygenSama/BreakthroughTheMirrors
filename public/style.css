@@ -26,7 +26,7 @@
   font-family: "Source Han Sans CN";
   src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
   font-weight: 100 499;
-  font-variation-settings: "wght" 500;
+  font-variation-settings: "wght" 530;
   size-adjust: 98%;
   font-display: swap;
 }
@@ -34,7 +34,7 @@
   font-family: "Source Han Sans CN";
   src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
   font-weight: 500 599;
-  font-variation-settings: "wght" 550;
+  font-variation-settings: "wght" 580;
   size-adjust: 98%;
   font-display: swap;
 }
@@ -42,7 +42,7 @@
   font-family: "Source Han Sans CN";
   src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
   font-weight: 600 900;
-  font-variation-settings: "wght" 640;
+  font-variation-settings: "wght" 670;
   size-adjust: 98%;
   font-display: swap;
 }
@@ -50,14 +50,6 @@
   font-family: "Source Han Sans CN Chat";
   src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
   font-weight: 100 499;
-  font-variation-settings: "wght" 520;
-  size-adjust: 98%;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Source Han Sans CN Chat";
-  src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
-  font-weight: 500 599;
   font-variation-settings: "wght" 550;
   size-adjust: 98%;
   font-display: swap;
@@ -65,8 +57,16 @@
 @font-face {
   font-family: "Source Han Sans CN Chat";
   src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
+  font-weight: 500 599;
+  font-variation-settings: "wght" 580;
+  size-adjust: 98%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Source Han Sans CN Chat";
+  src: url("/assets/fonts/SourceHanSansCN-VF.otf.woff2") format("woff2");
   font-weight: 600 900;
-  font-variation-settings: "wght" 640;
+  font-variation-settings: "wght" 670;
   size-adjust: 98%;
   font-display: swap;
 }
@@ -160,9 +160,9 @@
   --scrollbar-size: 8px;
   --scrollbar-gap: 4px;
   --font-small: .8125rem;
-  --weight-text: 400;
-  --weight-medium: 500;
-  --weight-emphasis: 600;
+  --weight-text: 430;
+  --weight-medium: 530;
+  --weight-emphasis: 630;
   --motion-feedback: 160ms;
   --motion-panel: 220ms;
   --notice-slide-x: -12px;
@@ -577,7 +577,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .toast-stack[popover] { position: fixed; inset: auto 0 18px; width: max-content; max-width: min(420px,calc(100vw - 36px)); max-height: 65dvh; padding: 0; margin: 0 auto; border: 0; background: transparent; color: var(--ink); overflow: visible; pointer-events: none; }
 .toast-stack:popover-open { display: flex; flex-flow: column; align-items: center; gap: 7px; }
 .toast-card { --overlay-radius: var(--radius); padding: 12px 16px; font-size: 13px; overflow-wrap: anywhere; }
-.theme-color-changing #app-shell :not(.theme-swatches,.theme-swatches *) { transition-duration: 0s; }
+:root.theme-color-changing { --motion-feedback: 0ms; }
 @media (max-width:1000px) { :root { --app-rail-width: 154px; } :root.rail-collapsed { --app-rail-width: 64px; } }
 @media (max-width:660px) {
   :root { --app-rail-width: max(112px,7rem); }

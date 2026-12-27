@@ -1,0 +1,218 @@
+'use strict';
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const {describe}=require('../public/updates.js');
+const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');
+const script=fs.readFileSync(path.join(__dirname,'../public/updates.js'),'utf8');
+const version='0.2.230';
+const snapshot=(phase,extra={})=>({
+ enabled:true,checking:false,available:{version},installation:{phase,version,done:0,total:0,error:''},...extra,
+});
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+// Supply only UI elements present in the shipped page. No desktop bridge or network is used.
+async function fixture(initial=snapshot('idle'),overrides={}){
+ const elements=new Map(),calls=[],messages=[],timers=new Map();
+ const flags={busy:false,hidden:false,editing:false,focused:true,otherDialog:false,popover:false};
+ let change,timerId=0;
+ function get(id){
+  if(!elements.has(id)){
+   assert(html.includes('id="'+id+'"'),'missing element '+id);
+   const node=new EventTarget();
+   Object.assign(node,{id,open:false,textContent:'',elements:[],removeAttribute(name){delete this[name];}});
+   elements.set(id,node);
+  }
+  return elements.get(id);
+ }
+ const document={
+  getElementById:get,get hidden(){return flags.hidden;},hasFocus:()=>flags.focused,
+  activeElement:{matches:()=>flags.editing},
+  querySelector:selector=>selector.startsWith('dialog')?flags.otherDialog||get('update-dialog').open:flags.popover,
+ };
+ const desktop={
+  updateStatus:async()=>initial,onUpdateChange:fn=>{change=fn;},
+  checkUpdates:async()=>{calls.push('check');return initial;},
+  installUpdate:async()=>{calls.push('install');return snapshot('ready');},
+  restartForUpdate:async()=>{calls.push('restart');return {error:''};},
+  openRelease:async()=>{calls.push('release');},
+  enableUpdates:async enabled=>({...initial,enabled}),...overrides,
+ };
+ const context={document,
+  pojingMotion:{attachOutsideDismiss:(element,fn)=>{element.outside=fn;}},
+  setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id),
+ };
+ vm.runInNewContext(script,context);
+ context.pojingUpdates.bind({
+  desktop,toast:message=>messages.push(message),canPromptUpdate:()=>!flags.busy,
+  showAnimated:selector=>{calls.push(selector);get(selector.slice(1)).open=true;},
+  dismissAnimated:selector=>{
+   const node=get(selector.slice(1));node.open=false;node.dispatchEvent(new Event('close'));
+  },
+ });
+ await settle();
+ return {get,desktop,flags,change,calls,messages,timers,ready:get('update-ready-dialog'),
+  tick(){for(const [id,fn] of [...timers]){timers.delete(id);fn();}},
+ };
+}
+
+test('ready prompt names its installed version, defaults focus to Later and highlights the explicit restart',()=>{
+ const markup=html.match(/<dialog id="update-ready-dialog"[\s\S]*?<\/dialog>/)[0];
+ assert.match(markup,/aria-labelledby="update-ready-title" aria-describedby="update-ready-body"/);
+ assert.match(markup,/<h2 id="update-ready-title">已安装破镜 <span id="update-ready-version">/);
+ assert.match(markup,/class="secondary" id="update-later" autofocus>稍后</);
+ assert.match(markup,/class="primary" id="update-restart">立即重启</);
+});
+
+test('phase labels and progress outrank a concurrent check and suppress premature announcements',async()=>{
+ const f=await fixture();
+ assert.equal(f.get('automatic-updates-label').textContent,'自动更新');
+ const progress=f.get('update-progress');
+ for(const [phase,label] of [['downloading',/正在下载.*25%/],['verifying',/正在验证/],['installing',/正在安装/]]){
+  const state=snapshot(phase,{checking:true});
+  Object.assign(state.installation,{done:5,total:20});
+  f.change(state,true);
+  assert.match(f.get('update-status').textContent,label);
+  assert.equal(progress.hidden,false);
+  assert.equal(progress.value,phase==='downloading'?25:undefined);
+  assert(f.get('check-updates').disabled&&f.get('update-action').hidden&&f.get('view-release').hidden);
+  f.tick();
+ }
+ assert.deepEqual(f.messages,[]);
+ assert.deepEqual(f.calls,[]);
+});
+
+test('the check-only bridge keeps its name and release link, and private access has no added caption',async()=>{
+ const f=await fixture(snapshot('idle',{installation:null}),{installUpdate:undefined,restartForUpdate:undefined});
+ assert.equal(f.get('automatic-updates-label').textContent,'自动检查更新');
+ assert.equal(f.get('view-release').hidden,false);
+ await f.get('view-release').onclick();
+ assert.deepEqual(f.calls,['release']);
+ f.change({enabled:true,hasToken:false,error:'access',nextCheckAt:Date.now()});
+ assert.equal(f.get('update-time').hidden,true);
+ assert.equal(f.get('update-access').hidden,false);
+ assert.equal(f.get('update-action').hidden,true);
+});
+
+test('manual checking while disabled offers a separate install action, and incompatible releases stay manual',async()=>{
+ const f=await fixture(snapshot('idle',{enabled:false}));
+ await f.get('check-updates').onclick();
+ assert.deepEqual(f.calls,['check']);
+ assert.equal(f.get('automatic-updates').checked,false);
+ const action=f.get('update-action');
+ assert.equal(action.textContent,'安装更新');
+ await action.onclick();
+ assert.deepEqual(f.calls,['check','install']);
+ assert.equal(action.textContent,'立即重启');
+ f.change(snapshot('manual',{installation:{phase:'manual',version,error:'runtime'}}));
+ f.tick();
+ assert.equal(f.ready.open,false);
+ assert(action.hidden);
+ assert.equal(f.get('view-release').hidden,false);
+ assert.match(f.get('update-time').textContent,/运行环境/);
+});
+
+test('queued prompts wait through other dialogs, editing, background windows and active jobs without losing readiness',async()=>{
+ const f=await fixture();
+ f.change(snapshot('ready'),false);
+ for(const key of ['otherDialog','busy','hidden','editing','popover','focused']){
+  f.flags[key]=key!=='focused';
+  f.tick();
+  assert.equal(f.ready.open,false,key);
+  f.flags[key]=key==='focused';
+ }
+ f.tick();
+ assert.equal(f.ready.open,true);
+ assert.equal(f.get('update-ready-version').textContent,version);
+ f.change(snapshot('ready'),true);
+ f.tick();
+ assert.deepEqual(f.calls,['#update-ready-dialog']);
+ assert.deepEqual(f.messages,[]);
+ f.get('update-later').onclick();
+ f.change(snapshot('ready'),false);
+ f.tick();
+ assert.equal(f.ready.open,false);
+ assert.equal(f.timers.size,0);
+ const action=f.get('update-action');
+ assert(!action.hidden&&!action.disabled);
+ await Promise.all([action.onclick(),action.onclick()]);
+ assert.deepEqual(f.calls,['#update-ready-dialog','restart']);
+});
+
+test('a task starting during a prompt gets priority and escape or outside click defers only that version',async()=>{
+ const f=await fixture(snapshot('ready'));
+ f.tick();
+ assert(f.ready.open);
+ f.flags.busy=true;f.tick();
+ assert(!f.ready.open);
+ f.flags.busy=false;f.tick();
+ assert(f.ready.open);
+ const cancel=new Event('cancel',{cancelable:true});
+ f.ready.dispatchEvent(cancel);
+ assert(cancel.defaultPrevented&&!f.ready.open);
+ f.change(snapshot('ready'));f.tick();
+ assert(!f.ready.open);
+ const next=snapshot('ready');
+ next.installation.version='0.2.231';
+ f.change(next);f.tick();
+ assert(f.ready.open);
+ f.ready.outside();
+ assert(!f.ready.open);
+ assert(!f.calls.includes('restart'));
+});
+
+test('a busy task at click time blocks restart and backend errors leave a retryable settings action',async()=>{
+ for(const reason of ['local','busy','failed','unavailable']){
+  let attempts=0;
+  const f=await fixture(snapshot('ready'),{restartForUpdate:async()=>{attempts++;return {error:reason};}});
+  f.tick();
+  f.flags.busy=reason==='local';
+  await f.get('update-restart').onclick();
+  assert.equal(attempts,reason==='local'?0:1);
+  assert(!f.ready.open);
+  assert.equal(f.get('update-action').disabled,false);
+  assert.match(f.messages.at(-1),reason==='failed'?/无法重启/:reason==='unavailable'?/尚未就绪/:/任务尚未结束/);
+ }
+});
+
+test('rollback is announced once and failure diagnostics stay within the fixed message set',async()=>{
+ const f=await fixture(snapshot('rollback',{available:null}));
+ f.change(snapshot('rollback',{available:null}));
+ assert.equal(f.messages.length,1);
+ assert.match(f.messages[0],/已恢复/);
+ assert.equal(f.get('update-action').textContent,'重试安装');
+ for(const [error,expected] of [['storage',/磁盘/],['integrity',/校验/],['signature',/签名/],
+  ['untrusted-data',/稍后重试/],['constructor',/稍后重试/]]){
+  const state=snapshot('failed',{installation:{phase:'failed',version,error}});
+  assert.match(describe(state).detail,expected);
+  f.change(state);
+  assert.equal(f.get('update-action').textContent,'重试安装');
+ }
+ await f.get('update-action').onclick();
+ assert.deepEqual(f.calls,['install']);
+});
+
+test('a late check result cannot overwrite a newer ready event',async()=>{
+ const pending=Promise.withResolvers();
+ const f=await fixture(snapshot('idle'),{checkUpdates:()=>pending.promise});
+ const checking=f.get('check-updates').onclick();
+ f.change(snapshot('ready'));
+ pending.resolve(snapshot('idle'));
+ await checking;
+ f.tick();
+ assert(f.ready.open);
+ assert.equal(f.get('update-action').textContent,'立即重启');
+});
+
+test('an install failure explains storage or download limits without reporting an authorization failure',async()=>{
+ const failed=snapshot('failed',{error:'storage',installation:{phase:'failed',version,error:'storage'}});
+ const f=await fixture(snapshot('idle'),{installUpdate:async()=>failed});
+ await f.get('update-action').onclick();
+ assert.match(f.messages.at(-1),/磁盘/);
+ assert.doesNotMatch(f.messages.at(-1),/授权/);
+ f.change(snapshot('failed',{installation:{phase:'failed',version,error:'rate-limit'},retryAt:Date.now()+60000}));
+ assert.match(f.get('update-time').textContent,/后重试/);
+});

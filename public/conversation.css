@@ -163,7 +163,7 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 /* Preferences sit in two independent columns, with the same label/control rhythm. */
 #settings { --control: var(--settings-control); container: preferences / inline-size; font-size: .9375rem; line-height: 1.6; }
 #settings :is(.primary,.secondary,.select-trigger,input:not([type=checkbox])) { font-size: inherit; }
-.settings-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(18rem,1fr); align-items: start; gap: var(--section-gap); }
+.settings-grid { display: grid; grid-template-columns: minmax(18rem,1fr) minmax(0,1.3fr); align-items: start; gap: var(--section-gap); }
 .settings-column { min-width: 0; display: grid; gap: var(--section-gap); }
 .settings-column > .card { container: preference-card / inline-size; }
 .settings-column h2 { margin: 0 0 14px; }
@@ -260,6 +260,9 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 .update-copy { min-width: 0; overflow-wrap: anywhere; }
 .update-copy p { margin: 0; }
 .update-copy .small { line-height: 1.5; margin-top: 2px; font-size: var(--font-small); }
+#update-status { font-variant-numeric: tabular-nums; }
+.update-copy:has(#update-progress:not([hidden])) { flex: 1 1 12em; }
+#update-progress { margin-block-start: 6px; height: 6px; }
 .update-info { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; padding: 12px 0 16px; }
 .update-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
 .update-actions > button { white-space: nowrap; }
@@ -272,10 +275,22 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 #update-access-error { margin-block-start: 6px; }
 #update-dialog .dialog-actions { flex-wrap: wrap; gap: 8px; }
 #update-forget { margin-inline-end: auto; }
+#update-ready-dialog { width: min(390px,calc(100vw - 32px)); }
+#update-ready-title { padding-inline-end: 0; text-align: start; overflow-wrap: anywhere; }
+#update-ready-dialog .dialog-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+#update-ready-dialog .dialog-actions button { padding-inline: 8px; }
+@media (max-height: 280px) {
+  #update-ready-dialog { --dialog-pad: 18px; }
+  #update-ready-title { margin-block-end: 8px; }
+}
 @container preference-card (max-width: 17rem) {
   .update-actions { width: 100%; }
   #update-access { flex-basis: 100%; text-align: end; }
-  #updates :is(#check-updates,#view-release) { flex: 1; padding-inline: 8px; }
+  #updates :is(#check-updates,#view-release,#update-action) { flex: 1; padding-inline: 8px; }
+}
+@container preference-card (max-width: 10.5rem) {
+  .update-actions { gap: 6px; }
+  #updates :is(#check-updates,#view-release,#update-action) { padding-inline: 3px; }
 }
 #about-version { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid var(--border-panel); border-radius: var(--radius-compact); background: var(--control); color: var(--subtle); font-size: var(--font-small); white-space: nowrap; }
 .about-card summary { min-height: 55px; font-size: 15px; border-top: 1px solid var(--border-divider); }

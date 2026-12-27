@@ -86,18 +86,37 @@ git status -sb
 
 前两条输出的提交哈希应相同。浏览器打开 [main](https://github.com/OxygenSama/BreakthroughTheMirrors/tree/main)，确认仓库显示 Private，文件和提交说明符合预期。
 
+## 制作签名更新包
+
+从 0.2.229 起，Windows x64 桌面端可以安装签名的应用更新包。首次从更早版本迁移时，请先按 [源码说明](README.md#在-windows-上运行) 启动新版。第一次安装仍需要完整的桌面运行环境。
+
+在发布用的 Windows 账户下，确认提交已经过审查、`git status --short` 没有输出，再运行以下命令。
+
+```powershell
+npm.cmd run check:publisher
+npm.cmd run build:update
+Get-ChildItem -LiteralPath .\dist -Filter *.pjupdate | Get-FileHash -Algorithm SHA256
+```
+
+- 构建脚本检查 Git 暂存区，从通过检查的 Git 对象生成 [Electron ASAR](https://www.electronjs.org/docs/latest/tutorial/asar-archives)，验证签名后输出 `dist\BreakthroughTheMirrors-版本号-win-x64.pjupdate`。不要更改文件名。发布包不含本机资料、测试、依赖目录或私钥。
+- `lib/update-key.cjs` 保存客户端信任的 Ed25519 公钥。发布私钥只存放在 `%LOCALAPPDATA%\BreakthroughTheMirrors\Publishing\publisher-v1.enc`，由 Windows 当前账户加密保护。请妥善备份该账户和系统恢复资料。单独拷贝密钥文件到新账户通常无法解密。不要将该目录提交、上传或作为附件发送。
+- 克隆仓库、日常发布和换电脑时都不要重新初始化密钥。`node scripts/publisher.cjs --initialize` 只用于建立独立发行渠道时首次配置，已有配置会拒绝覆盖。私钥丢失或需要更换时，请通过受信任的完整版本分发新公钥，旧客户端无法直接接受换钥后的更新。
+- 更新包复用已有的 Electron、运行依赖及本地凭据助手。变更这些组件时，请提供新的完整运行环境及说明。若以后制作普通安装包，基础程序需保留 `electron/entry.cjs`、`package-lock.json`、`native/Vault.cs` 和公钥，凭据助手与图标放在解包目录。
+
 ## 准备好分发文件后再发布
 
 1. 打开 [新建 Release](https://github.com/OxygenSama/BreakthroughTheMirrors/releases/new)，选定上一步已验证的提交。若目标是 main，请先确认分支顶端仍然是这个提交。
 2. 创建与软件版本对应的标签，例如 `v0.2.229`。填写版本标题和简明更新内容。更换版本时使用新标签。
-3. 如有普通安装包，先在干净环境安装验收。只附上经过检查的分发文件。用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\文件名.exe` 计算文件指纹并写进发布说明。
+3. 将对应版本的 `.pjupdate` 作为发布附件上传，核对版本、文件名、大小和 SHA-256。另有普通安装包时，先在干净环境验收，再附上安装包和校验值。不要把私钥、令牌或用户目录一起上传。
 4. 未准备好时保存草稿。确认可以分发后，取消预发布勾选并选择 **Publish release**。详见 [GitHub 发布管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
-5. 从版本号较低的客户端点「检查更新」，核对提示的版本和打开的发布页。私库的发布内容也仅对有访问权的账号可见。
+5. 在支持签名更新的较低版本中点「检查更新」，依次核对下载、安装、稍后重启、下一次启动后的版本号。再验证关闭自动更新后的手动检查。私库的发布内容仅对有访问权限的账号可见。
 
 ## 在客户端检查更新
 
-- **入口**在「设置 → 关于破镜」。默认自动检查，成功后间隔 24 小时。程序关闭期间不会运行，下次启动或从休眠恢复时会核对是否到期。
-- **失败重试**依次等待 15 分钟、1 小时、4 小时、24 小时，后续每天重试。遇到 GitHub 限流会遵守允许重试的时间。关闭自动检查后仍可手动检查。
+- **入口**在「设置 → 关于破镜」。默认启用自动更新，检查成功后间隔 24 小时。程序关闭期间不会运行，下次启动或从休眠恢复时会核对是否到期。关闭开关后仍可手动检查，发现新版再点「安装更新」。
+- **失败重试**依次等待 15 分钟、1 小时、4 小时、24 小时，后续每天重试。遇到 GitHub 限流会遵守允许重试的时间。关闭开关会取消尚未完成的自动下载。
 - **私库授权**使用独立的 GitHub API 权限。Git 的 SSH 密钥仅用于同步源码。点「检查更新」，出现「私库授权」时打开创建令牌的链接，选择该仓库所属账号和 **Only select repositories**，仅选本仓库，权限设为 **Contents → Read-only**，填写合适的有效期。参见 [细粒度令牌管理](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) 和 [Releases 接口权限](https://docs.github.com/en/rest/releases/releases#list-releases)。
 - **验证并保存**时将令牌仅粘贴到本机授权框。验证成功后加密保存，失效或到期可在「管理授权」更换或移除。移除本地授权后，如需彻底停用，请在 GitHub 一并撤销。不要把令牌写入源码、命令行、截图或安装包。也可以跳过授权，登录 GitHub 后通过浏览器查看[发布页](https://github.com/OxygenSama/BreakthroughTheMirrors/releases)。
-- **发现新版**时同一版本自动提醒一次，点「查看新版」打开对应的 GitHub 页面。客户端只识别更高的三段数字正式版本，跳过草稿和预发布。更新检查不会下载或运行安装程序。
+- **发现新版**后，客户端只处理更高的三段数字正式版本，跳过草稿和预发布。下载前会核对 [GitHub 附件元数据](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。没有匹配附件或新版本需要不同运行环境时，点「查看新版」打开发布页。
+- **静默安装**会校验附件 SHA-256、发布签名、版本及运行环境，写入独立的本机版本目录。不会执行发布页里的安装程序。校验失败时保留现有版本，稍后可重试。
+- **重启生效**可选「稍后」或「立即重启」。上课、答题和生成回复期间不会强制重启。若第一次启动新版时未能完成页面加载，下次打开会恢复上一个可用版本。已回退的同一版本需主动点「重试安装」。

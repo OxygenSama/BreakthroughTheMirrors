@@ -43,6 +43,9 @@
 *.zip
 *.7z
 *.har
+*.pjupdate
+*.asar
+*.enc
 *.dmp
 *.mp3
 *.wav

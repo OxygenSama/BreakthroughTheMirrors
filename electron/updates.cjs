@@ -3,23 +3,43 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {createUpdateManager} = require('../lib/update-manager.cjs');
+const {createInstaller} = require('../lib/update-installer.cjs');
 const {checkRelease, RELEASES_URL} = require('../lib/release-check.cjs');
 
 // Only the main window has access to these operations. Credentials never enter
 // the settings store, page URL, application log or a renderer-bound snapshot.
 function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, vault,
-  currentVersion, fetcher, startupDelayMs, onSaveError = () => {}}) {
+  currentVersion, fetcher, startupDelayMs, updateStore, download, restart, onSaveError = () => {}}) {
   const file = path.join(directory, 'updates.json');
   const credential = path.join(directory, 'release-token.enc');
   let hasToken = fs.existsSync(credential);
-  let pendingToken = '', saving = false, disposed = false;
-  const snapshot = state => ({...state, hasToken});
+  let pendingToken = '', approval = null, disposed = false;
+  const snapshot = state => ({...state, hasToken, installation:installer?.state() || null});
   const isLive = () => !disposed && !window.isDestroyed() && !window.webContents.isDestroyed();
   const send = (state, notify) => {
     if (isLive()) window.webContents.send('updates-changed', snapshot(state), notify);
   };
+  function readToken() {
+    if (pendingToken) return pendingToken;
+    if (!hasToken) return '';
+    let token;
+    try { token = vault.load(credential)?.token; } catch {}
+    if (!token) throw Object.assign(Error('请重新授权'), {code: 'access'});
+    return token;
+  }
+  const installer = updateStore && createInstaller({
+    store:updateStore, readToken, download,
+    onChange() {
+      const state = manager.state();
+      send(state, false);
+      // Authorization is complete before the asset transfer. Do not hold a
+      // modal open for the whole download or trust a previous saved token.
+      if (approval?.accepted && installer.state().phase === 'downloading') approval.resolve(state);
+    },
+  });
   const manager = createUpdateManager({
     currentVersion, startupDelayMs,
+    prepare:installer?.prepare,
     read() {
       if (!fs.existsSync(file) || fs.statSync(file).size > 32768) return null;
       return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -34,17 +54,14 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, v
       }
     },
     async check(options) {
-      let token = pendingToken;
-      if (!token && hasToken) {
-        try { token = vault.load(credential)?.token; } catch {}
-        if (!token) throw Object.assign(Error('请重新授权'), {code: 'access'});
-      }
+      const token = readToken();
       const release = await checkRelease({...options, token, fetcher});
       // A bad replacement must never erase a previously working credential.
       if (pendingToken && !disposed && !options.signal.aborted) {
         try {
           vault.save(credential, {token});
           hasToken = true;
+          approval.accepted = true;
         } catch { throw Object.assign(Error('无法保存授权'), {code: 'storage'}); }
       }
       return release;
@@ -64,9 +81,14 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, v
   handle('updates-status', () => snapshot(manager.state()));
   handle('updates-enable', enabled => snapshot(manager.setEnabled(enabled)));
   handle('updates-check', async () => snapshot(await manager.checkNow()));
+  handle('updates-install', async () => snapshot(installer ? await manager.installNow() : manager.state()));
+  handle('updates-restart', async () => {
+    if (!installer?.canRestart() || !restart) return {error:'unavailable'};
+    return restart(() => installer.canRestart());
+  });
   handle('updates-open', () => shell.openExternal(manager.state().available?.url || RELEASES_URL));
   handle('updates-access', async value => {
-    if (saving || manager.state().checking) return {error:'busy'};
+    if (approval || manager.state().checking) return {error:'busy'};
     if (value === null) {
       try { vault.remove(credential); } catch { return {error:'storage'}; }
       hasToken = false;
@@ -75,12 +97,12 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory, v
     }
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(value.trim())) return {error:'invalid-token'};
     if (manager.state().retryAt) return {error:'rate-limit'};
-    saving = true;
+    approval = {...Promise.withResolvers(), accepted:false};
     pendingToken = value.trim();
     try {
-      const state = await manager.checkNow();
-      return {state:snapshot(state), error:state.error};
-    } finally { pendingToken = ''; saving = false; }
+      const state = await Promise.race([manager.checkNow(), approval.promise]);
+      return {state:snapshot(state), error:approval.accepted ? '' : state.error};
+    } finally { pendingToken = ''; approval = null; }
   });
 
   powerMonitor.on('resume', manager.resume);

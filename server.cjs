@@ -62,6 +62,11 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
 
  const lessonAI=new WeakMap();
  const classroomSubmitTimers=new Set();
+ let streaming=0;
+ const canRestart=()=>require('./lib/restart-guard.cjs').canRestart({
+  lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
+  jobs:homeworkRunner.status(),speech:speechDeployment.status()
+ });
  function lessonAnswers(source,id){
   const owner=source.profile?.id,epoch=source.epoch;
   let cache=lessonAI.get(source);
@@ -82,7 +87,8 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   }))};
  }
  const state=()=>{syncAccount();return {sessionRestore:{...sessionRestore},profile:active.profile,rainOrigin:active.origin||DEFAULT_ORIGIN,connection:active.connection,lesson:publicLesson(),ai:connections.status()};};
- const emit=(kind,data)=>{const payload=`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;for(const p of peers)p.write(payload);};
+ const eventFrame=(kind,data)=>`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
+ const emit=(kind,data)=>{const payload=eventFrame(kind,data);for(const p of peers)p.write(payload);};
  const speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
   engine:speech,emit:status=>emit('speech-deployment',status)
  });
@@ -184,11 +190,18 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    if(url.pathname==='/api/bootstrap'&&req.method==='GET')return json(res,200,{app:'pojing-rain-classroom',token,origin,standalone,...state()});
    if(url.pathname==='/api/events'&&req.method==='GET'){
     if(url.searchParams.get('key')!==token)return json(res,403,{error:'请刷新页面'});
-    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive'});res.write(': connected\n\n');peers.add(res);const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),25000);req.on('close',()=>{clearInterval(heartbeat);peers.delete(res);});return;
+    // Snapshot every connection, including reconnects. Teacher controls can
+    // change after bootstrap or while the renderer is temporarily disconnected.
+    const initial=eventFrame('state',state());
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive'});
+    res.write(initial);
+    peers.add(res);
+    const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),25000);
+    res.once('close',()=>{clearInterval(heartbeat);peers.delete(res);});
+    return;
    }
    if(url.pathname.startsWith('/api/')){
     if(req.headers['x-local-token']!==token)return json(res,403,{error:'本地会话已失效，请刷新页面'});
-    if(url.pathname==='/api/classroom/danmu')return json(res,410,{error:'暂不可用，请前往官方小程序发送弹幕'});
     if(url.pathname==='/api/speech-deployment'){
      if(req.method==='GET')return json(res,200,speechDeployment.status());
      if(req.method!=='POST')return json(res,405,{error:'不支持的请求方法'});
@@ -200,6 +213,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      return json(res,400,{error:'未知的部署操作'});
     }
     const requestOwner=active.profile?.id,requestEpoch=active.epoch;
+    const requestLesson=active.lesson,requestSocket=active.ws;
     if(req.method==='GET'&&url.pathname==='/api/account/avatar'){
      if(!active.profile)return json(res,200,{data:null});
      const source=active,epoch=source.epoch,{id,avatar}=source.profile;
@@ -275,7 +289,8 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     if(url.pathname==='/api/ai/chat-stream'){
      active.requireLogin();if(input.owner!==undefined&&String(input.owner)!==String(active.profile.id))throw Error('账号已切换，未发送');syncAccount();const source=active,owner=source.profile.id,epoch=source.epoch,current=connections.current(),selected=input.connectionId?current.items.get(String(input.connectionId)):current.config;if(!selected)throw Error('请选择模型');const client=new (require('./lib/ai.cjs').AI)(current.fetcher);client.configure(selected);const controller=new AbortController;
      const sameAccount=()=>source.profile?.id===owner&&source.epoch===epoch;const accountChanged=()=>{if(!sameAccount())controller.abort();};source.on('state',accountChanged);res.on('close',()=>{if(!res.writableEnded)controller.abort();});res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});const send=value=>{if(!sameAccount()){controller.abort();return;}if(!res.destroyed)res.write(JSON.stringify(value)+'\n');};
-     try{const result=await client.chatStream(input.messages,{latestRequest:input.latestRequest,webSearch:input.webSearch===true,search:webSearch,signal:controller.signal,onProgress:progress=>send({progress}),onDelta:delta=>send({delta}),onImages:images=>send({images})});if(result.searches?.length){const sources=require('./lib/chat-tools.cjs').sourcesForReply(result.searches,result.finalReply);if(sources.length)send({sources:sources.map(({title,url})=>({title,url}))});}send({done:true,completedAt:Date.now()});}catch(error){if(!controller.signal.aborted)send({error:error.message||'生成失败'});}finally{source.off('state',accountChanged);res.end();}return;
+     streaming++;
+     try{const result=await client.chatStream(input.messages,{latestRequest:input.latestRequest,webSearch:input.webSearch===true,search:webSearch,signal:controller.signal,onProgress:progress=>send({progress}),onDelta:delta=>send({delta}),onImages:images=>send({images})});if(result.searches?.length){const sources=require('./lib/chat-tools.cjs').sourcesForReply(result.searches,result.finalReply);if(sources.length)send({sources:sources.map(({title,url})=>({title,url}))});}send({done:true,completedAt:Date.now()});}catch(error){if(!controller.signal.aborted)send({error:error.message||'生成失败'});}finally{streaming--;source.off('state',accountChanged);res.end();}return;
     }
     if(url.pathname==='/api/ai/solve'){
      const result=await solveClassroom(input);
@@ -365,6 +380,15 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/room/refresh':{if(!active.lesson||active.lesson.id!==String(input.id))throw new PlatformError('当前课堂已切换');const source=active,lesson=source.lesson;await source.refreshClassroom();if(source.lesson!==lesson)throw new PlatformError('当前课堂已切换');result={lesson:publicLesson()};break;}
       case '/api/presentation':result={slides:await active.presentation(String(input.id??''))};break;
       case '/api/leave':active.disconnect({emit:false});active.lesson=null;result=state();break;
+      case '/api/classroom/danmu':
+       if(!requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch||input?.owner!==requestOwner||
+        !requestLesson||active.lesson!==requestLesson||active.ws!==requestSocket||input.lessonId!==requestLesson.id){
+        return json(res,409,{error:'账号或课堂已切换，未发送弹幕'});
+       }
+       if(!input.presentationId||input.presentationId!==(requestLesson.teacherPresentationId||requestLesson.presentationId)){
+        return json(res,409,{error:'课件已切换或尚未同步，未发送弹幕'});
+       }
+       result=await active.sendDanmu(input.content);break;
       case '/api/classroom/contribution':
        if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
         input.owner!==undefined&&input.owner!==requestOwner||input.lessonId!==undefined&&input.lessonId!==active.lesson?.id){
@@ -384,11 +408,12 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      'Cross-Origin-Resource-Policy':'same-origin','Cache-Control':'private, max-age=3600'});
     return res.end(data);
    }
-   const files={'/katex.min.js':'../node_modules/katex/dist/katex.min.js','/purify.min.js':'../node_modules/dompurify/dist/purify.min.js','/':'index.html','/app.js':'app.js','/chat-view.js':'chat-view.js','/chat-progress.js':'chat-progress.js','/chat-files.js':'chat-files.js','/settings.js':'settings.js','/updates.js':'updates.js','/speech-deployment.js':'speech-deployment.js','/ai-policy.js':'ai-policy.js','/form-validation.js':'form-validation.js','/notice.js':'notice.js','/ui-motion.js':'ui-motion.js','/homework-paper.js':'homework-paper.js','/acrylic.js':'acrylic.js','/course-pins.js':'course-pins.js','/checkin-schedule.js':'checkin-schedule.js','/classroom-questions.js':'classroom-questions.js','/selects.js':'selects.js','/style.css':'style.css','/study.css':'study.css','/conversation.css':'conversation.css'};
+   const files={'/katex.min.js':'../node_modules/katex/dist/katex.min.js','/purify.min.js':'../node_modules/dompurify/dist/purify.min.js','/':'index.html','/app.js':'app.js','/chat-view.js':'chat-view.js','/chat-progress.js':'chat-progress.js','/chat-files.js':'chat-files.js','/settings.js':'settings.js','/updates.js':'updates.js','/speech-deployment.js':'speech-deployment.js','/ai-policy.js':'ai-policy.js','/form-validation.js':'form-validation.js','/notice.js':'notice.js','/ui-motion.js':'ui-motion.js','/homework-paper.js':'homework-paper.js','/acrylic.js':'acrylic.js','/course-pins.js':'course-pins.js','/checkin-schedule.js':'checkin-schedule.js','/classroom-questions.js':'classroom-questions.js','/classroom-messages.js':'classroom-messages.js','/selects.js':'selects.js','/style.css':'style.css','/study.css':'study.css','/conversation.css':'conversation.css'};
    const file=files[url.pathname];if(!file)return json(res,404,{error:'文件不存在'});
    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
    const type={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[path.extname(file)];
-   const bytes=await fs.promises.readFile(path.join(ROOT,'public',file)).catch(error=>{
+   const assetsRoot=file.startsWith('../node_modules/')?require('./lib/runtime.cjs').base:ROOT;
+   const bytes=await fs.promises.readFile(path.join(assetsRoot,'public',file)).catch(error=>{
     if(error.code==='ENOENT')throw new PlatformError('程序资源缺失，请重新安装破镜',404);
     throw error;
    });
@@ -398,12 +423,12 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    if(url.pathname==='/api/ai/solve')searchStatus=e.searchStatus;
    log?.error(e,{source:'server'});
    if(e.code===429&&Number.isFinite(e.retryAt))res.setHeader('Retry-After',String(Math.max(1,Math.ceil((e.retryAt-Date.now())/1000))));
-   json(res,[401,403,404,429].includes(e.code)?e.code:400,{error:e.message||'操作失败',code:e.code??-1,...(Number.isFinite(e.retryAt)?{retryAt:e.retryAt}:{}),...(e.checkinFailed?{checkinFailed:true}:{}),...(searchStatus?{searchStatus}:{})});
+   json(res,[401,403,404,429].includes(e.code)?e.code:400,{error:e.message||'操作失败',code:e.code??-1,...(Number.isFinite(e.retryAt)?{retryAt:e.retryAt}:{}),...(e.checkinFailed?{checkinFailed:true}:{}),...(e.unconfirmed?{unconfirmed:true}:{}),...(searchStatus?{searchStatus}:{})});
   }
  });
  server.on('close',()=>{clearTimeout(restoreTimer);for(const timer of classroomSubmitTimers)clearTimeout(timer);classroomSubmitTimers.clear();homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();});
  async function observeExamUrl(url){const added=await homework.observeExam(active,url);if(added)emit('homework-update',{});return added;}
- return {server,observeExamUrl,examSession:(id,activity)=>homeworkRunner.examSession(id,activity),start:async()=>{if(savedSession?.cookie)await restoreSession();return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});});},state};
+ return {server,canRestart,observeExamUrl,examSession:(id,activity)=>homeworkRunner.examSession(id,activity),start:async()=>{if(savedSession?.cookie)await restoreSession();return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});});},state};
 }
 if(standalone){
  Promise.resolve().then(()=>createServer({port:localPort()}).start()).then(origin=>{

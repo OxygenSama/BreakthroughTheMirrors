@@ -1,6 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { PDFDocument } = require('pdf-lib');
+const { PDFDocument } = require('../lib/runtime.cjs').fromBase('pdf-lib');
 
 async function readSlide(url, fetchImage) {
   const address = new URL(url);

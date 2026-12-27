@@ -25,7 +25,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 function safeImage(s){try{const u=new URL(s,location.origin);return u.protocol==='https:'||u.origin===location.origin||/^data:image\/(png|jpeg|webp|gif);base64,/i.test(s)?s:'';}catch{return '';}}
 const toastQueue=window.pojingMotion.createToasts($('#toast-stack'),{reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches});
 function toast(message){toastQueue.push(message);}
-async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.code=result.code??response.status;error.retryAt=result.retryAt;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
+async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.code=result.code??response.status;error.retryAt=result.retryAt;error.unconfirmed=result.unconfirmed===true;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
 function refreshDelay(minimumMs,jitterMs=minimumMs/5){
  return minimumMs+Math.floor(Math.random()*jitterMs);
 }
@@ -268,16 +268,16 @@ function render(next,{reloadAvatar=false}={}){const previousUser=state.profile?.
  $('#profile-school').textContent=displaySchoolName(profile?.school)||'未连接';
  $('#profile-node').textContent=new URL(state.rainOrigin||'https://changjiang.yuketang.cn').hostname;
  $('#profile-info').textContent=profile?(profile.name||'已登录'):state.sessionRestore?.pending?'正在恢复登录':'未连接';
+ classroomMessages.refresh();
  const room=state.lesson;
  const landing=$('#landing'),roomPanel=$('#room');
  const changed=roomPanel.classList.contains('hidden')===!!room;
  landing.classList.toggle('hidden',!!room);
  roomPanel.classList.toggle('hidden',!room);
- if(changed){if(!room){selectClassroomTab();setRoomInteraction(false);if($('#room-tools-dialog').open)dismissAnimated('#room-tools-dialog');if(classroomFullscreen)setClassroomFullscreen(false).catch(error=>toast(error.message));}animateClassroomPanel(room?roomPanel:landing);}
+ if(changed){if(!room){setRoomInteraction(false);if($('#room-tools-dialog').open)dismissAnimated('#room-tools-dialog');if(classroomFullscreen)setClassroomFullscreen(false).catch(error=>toast(error.message));}animateClassroomPanel(room?roomPanel:landing);}
  syncEnterButtons();
  if(room){
   if(lastLesson!==room.id){
-   $('#contribution-text').value='';
    settings.followTeacher=true;
    classroomProblemId=null;knownPublications.clear();page=0;problemVersion='';slideVersion='';drafts.clear();
   }
@@ -1019,10 +1019,19 @@ async function start(){
  });
  events.addEventListener('homework-update',()=>loadHomework({force:true,quiet:true}).catch(()=>{}));
  events.addEventListener('homework',e=>{const n=JSON.parse(e.data);toast(n.message);loadHomeworkJobs().catch(()=>{});});
- events.addEventListener('state',e=>render(JSON.parse(e.data)));
+ events.addEventListener('state',e=>{
+  const next=JSON.parse(e.data);
+  liveEventsReady=true;
+  render(next);
+ });
  events.addEventListener('notice',e=>{const n=JSON.parse(e.data);toast(n.title+' '+n.message);});
- events.onopen=()=>{speechUI.refresh().catch(()=>{});if(state.sessionRestore?.pending)api('/state').then(render).catch(()=>{});};
- events.onerror=()=>renderRoomConnection('reconnecting');
+ events.onopen=()=>{speechUI.refresh().catch(()=>{});};
+ events.onerror=()=>{
+  liveEventsReady=false;
+  classroomMessages.refresh();
+  renderRoomConnection('reconnecting');
+ };
+ updateCanPrompt=true;
 }
 let legacySettings={};try{legacySettings=JSON.parse(localStorage.getItem('pojing-settings')||'{}');}catch{}
 let settings=window.pojingSettings.mergeSettings(legacySettings,window.pojingDesktop?.initialSettings);
@@ -1031,11 +1040,26 @@ window.pojingDesktop?.onSettingsError?.(()=>toast('保存设置失败，请检�
 
 function saveSettings(){applyAppearance();if(window.pojingDesktop?.saveUserSettings)window.pojingDesktop.saveUserSettings(settings).catch(error=>toast('设置保存失败：'+error.message));else localStorage.setItem('pojing-settings',JSON.stringify(settings));$('#follow').checked=!!settings.followTeacher;$('#auto-checkin').checked=settings.checkin!=='off';$('#delayed-checkin').checked=settings.delayedCheckin;$('#allow-retry').checked=!!settings.overtime;$('#course-ai-controls').disabled=!state.profile;window.syncSelects?.();}
 const appearanceMedia=matchMedia('(prefers-color-scheme: dark)');
+// Controls inherit interpolated colors. Starting their hover transition again
+// on every palette frame makes the field lag behind the label.
+let paletteRevision=0;
+function changingPalette(root){
+ const revision=++paletteRevision;
+ root.classList.add('theme-color-changing');
+ queueMicrotask(async()=>{
+  if(revision!==paletteRevision)return;
+  const fades=root.getAnimations().filter(a=>['--surface','--accent','--glass-mix'].includes(a.transitionProperty));
+  await Promise.allSettled(fades.map(a=>a.finished));
+  await nextPaint();
+  if(revision===paletteRevision)root.classList.remove('theme-color-changing');
+ });
+}
 let systemDark=null,appearanceRevision=0,requestedAppearance=null,appearanceTimer;
 const nextPaint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 async function syncGlass(value,revision){
   const root=document.documentElement;
   if(!value.glass&&(root.classList.contains('glass-enabled')||root.classList.contains('glass-cover'))){
+    changingPalette(root);
     root.classList.add('glass-cover');
     root.classList.remove('glass-enabled');
     // Commit the solid backdrop before removing the Windows material underneath it.
@@ -1055,6 +1079,7 @@ async function syncGlass(value,revision){
    toast(error.message);
   }
   if(revision!==appearanceRevision)return;
+  if(root.classList.contains('glass-enabled')!==value.glass)changingPalette(root);
   root.classList.toggle('glass-local',value.glass&&!native);
   root.classList.toggle('glass-enabled',value.glass);root.classList.remove('glass-cover');
 }
@@ -1063,6 +1088,7 @@ function applyAppearance(){
  const dark=mode==='dark'||mode==='system'&&(systemDark??appearanceMedia.matches);
  const colorMode=dark?'dark':'light',swatches=$$('.theme-swatches [data-theme-color]');
  if(root.dataset.mode!==colorMode||root.dataset.themeColor!==settings.themeColor){
+  changingPalette(root);
   const swatch=swatches.find(button=>button.dataset.themeColor===settings.themeColor);
   if(swatch)root.style.setProperty('--accent',getComputedStyle(swatch).getPropertyValue('--accent-'+colorMode).trim());
   root.dataset.mode=colorMode;root.dataset.themeColor=settings.themeColor;
@@ -1082,16 +1108,8 @@ appearanceMedia.addEventListener('change',()=>applyAppearance());
 $('#appearance-mode').onchange=e=>{settings.appearance=e.target.value;saveSettings();};
 $('#glass-setting').onchange=e=>{settings.glass=e.target.checked;saveSettings();};
 const themeSwatches=$$('.theme-swatches button');
-let themeTransition;
 for(const button of themeSwatches)button.onclick=()=>{
  if(button.dataset.themeColor===settings.themeColor)return;
- const root=document.documentElement;
- const duration=parseFloat(getComputedStyle(root).getPropertyValue('--theme-duration'));
- clearTimeout(themeTransition);
- if(!reducedMotion()){
-  root.classList.add('theme-color-changing');
-  themeTransition=setTimeout(()=>root.classList.remove('theme-color-changing'),duration);
- }
  settings.themeColor=button.dataset.themeColor;
  saveSettings();
 };
@@ -1321,7 +1339,9 @@ async function initDesktop(){
  }));
  startup.onchange=autoLogin.onchange=closeAction.onchange=save;
  return p;
-}initDesktop().then(onboard).catch(e=>toast('启动失败：'+e.message));
+}
+let updateCanPrompt=false;
+window.pojingApplicationReady=initDesktop().then(onboard).then(()=>true).catch(e=>{toast('启动失败：'+e.message);return false;});
 
 $('#login-dialog').addEventListener('cancel',e=>{e.preventDefault();animateDialogClose();});$('#login-dialog form[method="dialog"]').onsubmit=e=>{e.preventDefault();animateDialogClose();};
 
@@ -1334,7 +1354,7 @@ const dialogTransitions=window.pojingMotion.createDialogLifecycle({
 });
 function showAnimated(id,options){return dialogTransitions.show($(id),options);}
 function dismissAnimated(id,after){return dialogTransitions.dismiss($(id),after);}
-if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated});
+if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate});
 $('#api-help').onclick=()=>showAnimated('#api-help-dialog');
 $('#api-help-close').onclick=()=>dismissAnimated('#api-help-dialog');
 $('#api-help-dialog').addEventListener('cancel',event=>{event.preventDefault();dismissAnimated('#api-help-dialog');});
@@ -2300,49 +2320,11 @@ $$('.about-card details,.homework-ai,.room-activity').forEach(details=>window.po
 
 $('#home-ai-config').onclick=()=>{tab('settings');$('.api-card').scrollIntoView({behavior:reducedMotion()?'instant':'smooth',block:'start'});};
 
-let sendingContribution=false;
-function renderClassroomMessages(){
- $('#contribution-send').disabled=state.connection!=='connected'||!state.lesson||sendingContribution;
-}
-const classroomTabs=$$('.classroom-tabs button[aria-controls]');
-function selectClassroomTab(selected=classroomTabs[0]){
- for(const button of classroomTabs){
-  const active=button===selected;
-  button.setAttribute('aria-selected',String(active));
-  button.tabIndex=active?0:-1;
-  document.getElementById(button.getAttribute('aria-controls')).classList.toggle('hidden',!active);
- }
- $('#problem-count').setAttribute('aria-hidden',String(selected!==classroomTabs[0]));
-}
-for(const button of classroomTabs)button.onclick=()=>selectClassroomTab(button);
-$('#classroom-danmu-tab').onclick=event=>{
- toast(event.currentTarget.getAttribute('aria-description'));
- classroomTabs.find(tab=>tab.tabIndex===0)?.focus({preventScroll:true});
-};
-$('.classroom-tabs').onkeydown=event=>{
- const index=classroomTabs.indexOf(event.target),length=classroomTabs.length;
- const next={ArrowLeft:(index+length-1)%length,ArrowRight:(index+1)%length,Home:0,End:length-1}[event.key];
- if(index<0||next===undefined)return;
- event.preventDefault();
- selectClassroomTab(classroomTabs[next]);
- classroomTabs[next].focus();
-};
-$('#contribution-form').onsubmit=async event=>{
- event.preventDefault();
- if(sendingContribution||!state.lesson||state.connection!=='connected')return;
- const input=$('#contribution-text'),draft=input.value,content=draft.trim();
- if(!content){input.focus();toast('请输入投稿内容');return;}
- const owner=state.profile?.id,lessonId=state.lesson.id;
- const current=()=>owner===state.profile?.id&&lessonId===state.lesson?.id;
- sendingContribution=true;renderClassroomMessages();
- try{
-  await api('/classroom/contribution',{content,lessonId,owner});
-  if(!current())return;
-  if(input.value===draft)input.value='';
-  toast('投稿已发送');
- }catch(error){if(current())toast(error.message);}
- finally{sendingContribution=false;renderClassroomMessages();}
-};
+let liveEventsReady=false;
+const classroomMessages=window.pojingClassroomMessages.create({
+ $,tabs:$$('.classroom-tabs button[aria-controls]'),
+ getState:()=>liveEventsReady?state:{...state,connection:'reconnecting'},api,toast
+});
 function attachPagerDrag(strip){
  let drag,coastFrame=0,suppressClick=false;
  strip.addEventListener('pointerdown',event=>{
@@ -2744,7 +2726,22 @@ $('#chat-delete-dialog').addEventListener('cancel',e=>{e.preventDefault();dismis
 window.pojingMotion.attachOutsideDismiss($('#chat-delete-dialog'),()=>dismissAnimated('#chat-delete-dialog'));
 $('#chat-delete-confirm').onclick=task(async()=>{const id=chatDeleteId,thread=chatState.threads.find(t=>t.id===id);if(thread?.messages.some(m=>m.pending))chatState.controller?.abort();chatState.threads=chatState.threads.filter(t=>t.id!==id);if(chatState.active===id){chatState.active=null;chatDraft.length=0;$('#chat-input').value='';selectChat(chatState.threads[0]?.id||null);}renderChat();await saveChats();await dismissAnimated('#chat-delete-dialog');chatDeleteId=null;});
 $('#chat-capture-slide').onclick=task(async()=>{if(chatState.busy||chatAttaching)return;if(!state.lesson)throw Error('进入课堂后可添加课件');const slideIndex=page,lessonId=state.lesson.id,slide=state.lesson.slides?.[slideIndex],url=slide?.cover;if(!url)throw Error('课件页还未加载');if(chatDraft.length>=6){toast('每条消息最多 6 个附件');return;}const owner=state.profile?.id,threadId=chatState.active;const presentationId=String(state.lesson.presentationId??'');let image;try{image=await api('/ai/chat-slide',{lessonId,presentationId,index:slideIndex});}catch(error){throw Error('添加课件失败：'+error.message);}const {data}=image;if(!data)throw Error('课件图片还未加载');if(owner!==state.profile?.id||threadId!==chatState.active||state.lesson?.id!==lessonId||String(state.lesson?.presentationId??'')!==presentationId)return;chatDraft.push({name:'课件第 '+(slideIndex+1)+' 页.png',kind:'image',data});renderChatDraft();scheduleChatSave();});
-window.pojingPrepareRestart=async()=>{chatState.controller?.abort();if(!chatState.active&&($('#chat-input').value.trim()||chatDraft.length)&&!chatState.loading)newChat();await saveChats();await chatSaveQueue;return true;};
+function canPromptUpdate(){
+ return updateCanPrompt&&!state.lesson&&!enteringRoom&&!leavingLesson&&!slideDownloading&&!speechUI.isBusy()&&
+  !chatState.busy&&!chatState.loading&&!chatAttaching&&
+  !homeworkOpening&&!planBusy&&!planCancelling&&!planGenerating&&$('#official-page').classList.contains('hidden')&&
+  !homeworkJobs.some(job=>activeHomeworkStates.has(job.status)||job.reviewPending||
+   job.status!=='submitted'&&(job.interactive||job.retryAt||job.submitAt));
+}
+window.pojingPrepareRestart=async()=>{
+ if(!canPromptUpdate())return false;
+ const pending=$('#chat-input').value.trim()||chatDraft.length;
+ if(pending&&(!chatState.loaded||chatState.loadError))return false;
+ if(!chatState.active&&pending)newChat();
+ if(chatState.loaded&&!chatState.loadError&&state.profile&&!await saveChats())return false;
+ await chatSaveQueue;
+ return canPromptUpdate();
+};
 
 let connectionDelete=null;
 $('#ai-delete').onclick=()=>{

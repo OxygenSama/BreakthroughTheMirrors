@@ -1,8 +1,8 @@
 {
   "name": "breakthroughthemirrors",
-  "version": "0.2.228",
+  "version": "0.2.229",
   "private": true,
-  "main": "electron/main.cjs",
+  "main": "electron/entry.cjs",
   "description": "破镜：雨课堂本地客户端",
   "scripts": {
     "start": "node electron/launch.cjs",
@@ -10,12 +10,15 @@
     "desktop": "node electron/launch.cjs",
     "prepare:vault": "node scripts/prepare-vault.cjs",
     "check:release": "node scripts/audit-source.cjs",
+    "check:publisher": "node scripts/publisher.cjs",
+    "build:update": "node scripts/build-update.cjs",
     "start:service": "node server.cjs"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "devDependencies": {
+    "@electron/asar": "4.3.4",
     "electron": "^45.2.1",
     "pe-library": "0.4.1",
     "resedit": "1.7.2"

@@ -48,7 +48,7 @@ function audit(){
  if(!files.length)throw Error('请先暂存需要提交的源码');
  const batch=git(['cat-file','--batch'],files.map(x=>x.id+'\n').join(''));
  let offset=0;
- const problems=[],metadata=new Map();
+ const problems=[],metadata=new Map(),contents=new Map();
  for(const {file,id} of files){
   const end=batch.indexOf(10,offset);
   const [object,type,length]=batch.toString('ascii',offset,end).split(' ');
@@ -56,6 +56,7 @@ function audit(){
   const bytes=batch.subarray(end+1,end+1+Number(length));
   offset=end+Number(length)+2;
   for(const issue of inspect(file,bytes))problems.push(file+' · '+issue);
+  contents.set(file,bytes);
   if(['package.json','package-lock.json','public/index.html'].includes(file))metadata.set(file,bytes.toString('utf8'));
  }
  for(const name of [...assets.keys(),'native/Vault.cs','public/assets/fonts/Inter-OFL.txt','public/assets/fonts/SanGrotesque-OFL.txt','public/assets/fonts/SourceHanSansCN-OFL.txt']){
@@ -71,8 +72,9 @@ function audit(){
  }
  if(problems.length)throw Error(problems.join('\n'));
  console.log('已检查 '+files.length+' 个暂存文件，版本 '+pkg.version+'，固定资源 '+assets.size+' 个。');
+ return contents;
 }
 if(require.main===module){
  try{audit();}catch(error){console.error(error instanceof SyntaxError?'清单格式无效':error.message);process.exitCode=1;}
 }
-module.exports={inspect};
+module.exports={inspect,audit};

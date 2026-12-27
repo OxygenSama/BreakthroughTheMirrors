@@ -462,6 +462,9 @@ main:has(#room:not(.hidden)) #classroom:not(.hidden), #room:not(.hidden), #room 
 #room-interaction [role=tabpanel]:not(.hidden) { animation: content-arrive var(--motion-panel) var(--theme-easing); }
 .classroom-ai-options, .problem { display: grid; gap: 10px; min-width: 0; }
 .classroom-message-body, .classroom-message-body form { display: grid; gap: 14px; min-width: 0; }
+.danmu-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#danmu-count { font-variant-numeric: tabular-nums; }
+#danmu-text { min-width: 0; width: 100%; resize: vertical; }
 .classroom-ai-options { grid-template-columns: max-content minmax(0,1fr); gap: 10px 12px; padding-block: 12px; border-block: 1px solid var(--border-divider); }
 .classroom-ai-options label { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: 14px; }
 .classroom-ai-options .select-trigger { justify-self: start; max-width: 100%; font-size: 14px; }

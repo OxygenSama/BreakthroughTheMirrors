@@ -33,13 +33,47 @@ test('larger chat attachments do not raise the size limit for other operations',
   assert.match((await api('/courses/pin',{data})).data.error,/数据过大/);
 });
 
-test('legacy danmu requests stay local with an explicit unavailable result',async t=>{
- let outgoing=0;
- const platform=new Platform({fetcher:()=>{outgoing++;throw Error('Unexpected upstream request');}});
+test('only a manual danmu for this account, lesson and teacher deck can reach the platform',async t=>{
+ const calls=[],started=Promise.withResolvers(),reply=Promise.withResolvers();
+ const platform=new Platform({fetcher:async(url,options)=>{
+  calls.push({url,body:JSON.parse(options.body)});
+  started.resolve();
+  return reply.promise;
+ }});
+ platform.profile={id:'7'};
+ platform.connection='connected';
+ platform.lesson={id:'42',owner:'7',teacherPresentationId:'teacher',presentationId:'student',danmuEnabled:false,
+  slides:[],presentations:[],problems:[],events:[]};
  const {api}=await start(t,{platform});
- const result=await api('/classroom/danmu',{content:'test'});
- assert.deepEqual(result,{code:410,data:{error:'暂不可用，请前往官方小程序发送弹幕'}});
- assert.equal(outgoing,0);
+ const route='/classroom/danmu',input={owner:'7',lessonId:'42',presentationId:'teacher',content:'测试'};
+ assert.equal((await api(route)).code,405);
+ assert.match((await api(route,input)).data.error,/尚未开启/);
+ platform.handle({op:'turnondanmu'});
+ assert.equal((await api('/state')).data.lesson.danmuEnabled,true);
+ for(const stale of [{content:'测试'},{...input,owner:'8'},{...input,lessonId:'43'},{...input,presentationId:'student'}])
+  assert.equal((await api(route,stale)).code,409);
+ assert.equal(calls.length,0);
+ const sending=api(route,input);
+ await Promise.race([started.promise,sending.then(()=>assert.fail('request finished before a platform response'))]);
+ assert.equal((await api(route,input)).code,409);
+ reply.resolve(Response.json({success:true}));
+ assert.deepEqual(await sending,{code:200,data:{accepted:true}});
+ assert.deepEqual(calls,[{url:platform.origin+'/v/api/danmu/send_danmu',body:{lessonID:'42',presentationID:'teacher',message:'测试'}}]);
+});
+
+test('a missing danmu receipt is reported as unconfirmed without sending a second request',async t=>{
+ let calls=0;
+ const platform=new Platform({fetcher:async()=>{calls++;return Response.json({code:0});}});
+ platform.profile={id:'7'};
+ platform.connection='connected';
+ platform.lesson={id:'42',presentationId:'deck',danmuEnabled:true,events:[],problems:[]};
+ const {api}=await start(t,{platform});
+ const {code,data}=await api('/classroom/danmu',{owner:'7',lessonId:'42',presentationId:'deck',content:'测试'});
+ assert.equal(code,400);
+ assert.equal(data.unconfirmed,true);
+ assert.match(data.error,/核对/);
+ assert.equal(calls,1);
+ assert.deepEqual(platform.lesson.events,[]);
 });
 
 test('a preview answer stays local and publication reuses its pending and completed generation',async t=>{
