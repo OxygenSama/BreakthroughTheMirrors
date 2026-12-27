@@ -44,6 +44,7 @@ test('manual classroom AI retry works before the pending state event is cleared'
   return {answers:['a']};
  };
  const context=vm.createContext({
+  window:{pojingClassroomQuestions:require('../public/classroom-questions.js')},
   state,api,aiRequestKey:id=>id,aiRequests:new Map,aiAttempted:new Map,renderProblems(){}
  });
  vm.runInContext(source.slice(source.indexOf('async function solveAI('),source.indexOf('function queueAI(')),context);

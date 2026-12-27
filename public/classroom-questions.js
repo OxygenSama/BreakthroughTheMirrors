@@ -1,4 +1,10 @@
 (function(root){
+ function currentQuestion(lesson,id){
+  // Published events take precedence over the active deck and saved previews.
+  return lesson?.problems?.find(item=>item.id===id)
+   ??lesson?.slides?.findLast(slide=>slide.problem?.id===id)?.problem
+   ??lesson?.questionPreviews?.findLast(item=>item.id===id);
+ }
  function classroomQuestions(lesson){
   const decks=new Map((lesson?.presentations||[]).map((deck,index)=>[String(deck.id),index]));
   const questions=new Map;
@@ -9,7 +15,9 @@
   }
   for(const problem of lesson?.problems||[]){
    if(!problem.id)continue;
-   const preview=questions.get(problem.id);
+   const candidate=questions.get(problem.id);
+   const preview=candidate?.questionRevision&&problem.questionRevision&&
+    candidate.questionRevision!==problem.questionRevision?undefined:candidate;
    questions.set(problem.id,{
     ...preview,...problem,published:true,body:problem.body||preview?.body||'',
     title:!problem.title||problem.title==='随堂题目'?preview?.title||problem.title:problem.title,
@@ -44,6 +52,6 @@
  }
 
  const supportsAI=type=>[1,2,4,5].includes(type);
- const api={classroomQuestions,fillQuestion,supportsAI};
+ const api={classroomQuestions,currentQuestion,fillQuestion,supportsAI};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.pojingClassroomQuestions=api;
 })(globalThis);

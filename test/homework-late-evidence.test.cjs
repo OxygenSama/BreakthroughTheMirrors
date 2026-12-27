@@ -13,7 +13,7 @@ const problem = { id: 1, ProblemType: 1, Body: 'Question', Options: [{ key: 'A',
 // Both platform requests and the separate exam transport terminate in this fixture.
 async function setup(t, type, {
   autoStart = 'on', dated = '', publishedAt = beforeLogin, failFirstLeaf = false, classroomAtLogin = false,
-  startedOnLeaf = false, lostStart,
+  startedOnLeaf = false, lostStart, quizStatus = {},
 } = {}) {
   let clock = login, listed = false, status = 0, classroom = classroomAtLogin;
   let failNextCover = false, saved = [], dateRead = false;
@@ -56,7 +56,7 @@ async function setup(t, type, {
           return reply({ problems: [problem] });
         case '/edu_admin/leaf_level_info/':
           return reply({ classroom_id: 42, courseware_id: 99, ...publication('quizLeaf') });
-        case '/v2/api/web/quiz/user_quiz_status': return reply({ status });
+        case '/v2/api/web/quiz/user_quiz_status': return reply({ status, ...quizStatus });
         case '/v2/api/web/quiz/quiz_info': return reply({ name: 'Quiz', ...publication('quiz') });
         case '/v2/api/web/quiz/start_quiz':
           throw Object.assign(Error('Unexpected quiz start'), { code: 403 });
@@ -128,6 +128,21 @@ async function setup(t, type, {
     // The classroom log starts listing the same exam while the cover lags behind.
     showAlias() { classroom = true; status = 0; },
   };
+}
+
+for (const quizStatus of [
+  { publish_time: beforeLogin }, { start_time: beforeLogin }, { is_started: 1 },
+  { is_expired: 1 }, { deadline: beforeLogin }, { result: { status: 1 } },
+]) {
+  test('quiz status evidence outweighs an empty quiz cover ' + JSON.stringify(quizStatus), async t => {
+    const f = await setup(t, 9, { quizStatus });
+    await f.scan();
+    await f.runner.pump();
+    await f.scan(60000);
+    await f.runner.pump();
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.runner.hasScheduledStart(), false);
+  });
 }
 
 for (const [type, dated] of [[6, 'leaf'], [9, 'quizLeaf'], [9, 'quiz']]) {

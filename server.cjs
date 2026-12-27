@@ -85,7 +85,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  }
 
  const lessonAI=new WeakMap();
- const classroomSubmitTimers=new Set();
+ const classroomSubmitTimers=new Map();
  let streaming=0;
  const canRestart=()=>!mutation&&!active.sessionCheck&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
   lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
@@ -105,10 +105,15 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   const lesson=active.publicLesson();
   if(!lesson)return lesson;
   const answers=lessonAnswers(active,lesson.id);
-  return {...lesson,aiAnswers:[...answers].map(([problemId,entry])=>({
-   problemId,pending:entry.pending,...(entry.result?{result:entry.result}:{}),
-   ...(entry.pending?{searchStatus:entry.searchStatus}:{})
-  }))};
+  const aiAnswers=[];
+  if(answers.size)for(const {id,questionRevision} of classroomQuestions(lesson)){
+   const entry=answers.get(JSON.stringify([id,questionRevision]));
+   if(entry)aiAnswers.push({
+    problemId:id,questionRevision,pending:entry.pending,...(entry.result?{result:entry.result}:{}),
+    ...(entry.pending?{searchStatus:entry.searchStatus}:{})
+   });
+  }
+  return {...lesson,aiAnswers};
  }
  // HTTP snapshots and the event stream can reach a window in either order.
  let stateSequence=0;
@@ -130,9 +135,15 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  const homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
  // Classroom frames change the view, not the saved credentials. Platform
  // publishes a session event for verified profiles, cookies and check-ins.
- const onState=()=>{syncSession();emit('state',state());};
+ const onState=()=>{
+  for(const [timer,valid] of classroomSubmitTimers)if(!valid()){
+   clearTimeout(timer);
+   classroomSubmitTimers.delete(timer);
+  }
+  syncSession();emit('state',state());
+ };
  const onNotice=n=>emit('notice',n);
- async function solveClassroom(input){
+ async function solveClassroom(input,problem){
   const source=active,lesson=source.lesson,owner=source.profile?.id,epoch=source.epoch;
   if(!owner)throw new PlatformError('请先登录雨课堂',401);
   if(!lesson)throw new PlatformError('当前题目不可生成答案');
@@ -142,13 +153,13 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    if(typeof note!=='string'||note.length>2000)throw new PlatformError('补充说明最多 2000 字');
    supplement={image:require('./lib/chat-attachments.cjs').imageData(image).data,note:note.trim()};
   }
-  const id=String(input.problemId),answers=lessonAnswers(source,lesson.id),cached=answers.get(id);
+  const id=String(input.problemId),answers=lessonAnswers(source,lesson.id);
+  const key=JSON.stringify([id,problem.questionRevision]),cached=answers.get(key);
   const preferences=getAutomationSettings(),policy=resolvePolicy(preferences||{},owner,lesson.classroomId);
   const automatic=input.automatic===true;
   if(automatic&&(!preferences?.automation||!policy.generate))throw new PlatformError('当前课程未开启自动生成答案');
   if(cached&&!supplement)return cached.operation;
-  const problem=classroomQuestions(source.publicLesson()).find(item=>item.id===id);
-  if(!problem||!supportsAI(problem.type)||!supplement&&(problem.submitted||problem.published&&problem.closed))throw new PlatformError('当前题目不可生成答案');
+  if(!supportsAI(problem.type)||!supplement&&(problem.submitted||problem.published&&problem.closed))throw new PlatformError('当前题目不可生成答案');
   if(automatic&&!problem.published)throw new PlatformError('当前题目尚未发布');
   syncAccount();
   const model=policy.modelId?connections.current().forModel(policy.modelId):connections.current();
@@ -157,7 +168,16 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   const current=()=>source.lesson===lesson&&source.profile?.id===owner&&source.epoch===epoch;
   const controller=new AbortController;
   const entry={pending:true,result:cached?.result,controller};
-  const isLatest=()=>answers.get(id)===entry;
+  const isLatest=()=>answers.get(key)===entry;
+  const socket=source.ws;
+  const publication=lesson.problems?.find(item=>item.id===id);
+  const channelReady=()=>source.canAutoAnswer?source.canAutoAnswer(socket):!source.closed;
+  const startedConnected=channelReady();
+  const validPublication=()=>{
+   if(stopping||!startedConnected||!current()||!channelReady()||!isLatest()||controller.signal.aborted)return false;
+   return !!publication&&lesson.problems.includes(publication)&&!publication.closed&&!publication.submitted&&
+    publication.dt===problem.dt&&publication.type===problem.type&&publication.questionRevision===problem.questionRevision;
+  };
   cached?.controller.abort();
   entry.operation=Promise.resolve().then(async()=>{
    const result=await model.solve(problem,{
@@ -173,9 +193,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    if(!current())throw new PlatformError('课堂已切换，结果不再显示');
    if(entry.searchStatus)result.searchStatus=entry.searchStatus;
    const eligible=()=>{
-    if(stopping||!current()||!isLatest()||controller.signal.aborted||supplement||input.submit!==true||!problem.published||automatic&&![1,2].includes(problem.type))return null;
-    const live=lesson.problems.find(item=>item.id===id);
-    if(!live||live.closed||live.submitted||live.dt!==problem.dt||live.type!==problem.type)return null;
+    if(!validPublication()||supplement||input.submit!==true||!problem.published||automatic&&![1,2].includes(problem.type))return null;
     const latest=getAutomationSettings(),selected=resolvePolicy(latest||{},owner,lesson.classroomId);
     return selected.submit&&(!automatic||latest?.automation&&selected.generate&&selected.modelId===policy.modelId)?selected:null;
    };
@@ -200,7 +218,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      await submit();
      if(current())emit('state',state());
     },selected.submitDelayMs);
-    classroomSubmitTimers.add(timer);
+    classroomSubmitTimers.set(timer,validPublication);
     timer.unref?.();
    }else if(selected){
     await submit();
@@ -209,12 +227,12 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    return result;
   }).catch(error=>{
    if(!isLatest())throw new PlatformError('已切换到新图片',409);
-   if(cached?.result)answers.set(id,{...cached,pending:false,operation:Promise.resolve(cached.result)});
-   else answers.delete(id);
+   if(cached?.result)answers.set(key,{...cached,pending:false,operation:Promise.resolve(cached.result)});
+   else answers.delete(key);
    if(entry.searchStatus)error.searchStatus=entry.searchStatus;
    throw error;
   }).finally(()=>{entry.pending=false;if(current())emit('state',state());});
-  answers.set(id,entry);
+  answers.set(key,entry);
   emit('state',state());
   return entry.operation;
  }
@@ -357,9 +375,10 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      try{const result=await client.chatStream(input.messages,{latestRequest:input.latestRequest,webSearch:input.webSearch===true,search:webSearch,signal:controller.signal,onProgress:progress=>send({progress}),onDelta:delta=>send({delta}),onImages:images=>send({images})});if(result.searches?.length){const sources=require('./lib/chat-tools.cjs').sourcesForReply(result.searches,result.finalReply);if(sources.length)send({sources:sources.map(({title,url})=>({title,url}))});}send({done:true,completedAt:Date.now()});}catch(error){if(!controller.signal.aborted)send({error:error.message||'生成失败'});}finally{streaming--;source.off('state',accountChanged);res.end();}return;
     }
     if(url.pathname==='/api/ai/solve'){
-     if(!currentRoom()||currentQuestion()?.dt!==input.dt)
+     const problem=currentRoom()&&classroomQuestions(active.publicLesson()).find(item=>item.id===String(input.problemId));
+     if(!problem||currentQuestion()?.dt!==input.dt||problem.questionRevision!==input.questionRevision)
       return json(res,409,{error:'账号、课堂或题目已切换，请重新选择题目'});
-     const result=await solveClassroom(input);
+     const result=await solveClassroom(input,problem);
      searchStatus=result.searchStatus;
      return json(res,200,result);
     }
@@ -478,7 +497,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       }
       case '/api/answer':{
        const question=currentQuestion();
-       if(!currentRoom()||!question||question.dt!==input.dt){
+       if(!currentRoom()||!question||question.dt!==input.dt||question.questionRevision!==input.questionRevision){
         return json(res,409,{error:'账号、课堂或题目已切换，未发送答案'});
        }
        result=await active.answer({...input,retry:input.retry===true});
@@ -514,7 +533,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    json(res,[401,403,404,429].includes(e.code)?e.code:400,{error:e.message||'操作失败',code:e.code??-1,...(Number.isFinite(e.retryAt)?{retryAt:e.retryAt}:{}),...(e.checkinFailed?{checkinFailed:true}:{}),...(e.unconfirmed?{unconfirmed:true}:{}),...(searchStatus?{searchStatus}:{})});
   }
  });
- server.on('close',()=>{clearTimeout(restoreTimer);for(const timer of classroomSubmitTimers)clearTimeout(timer);classroomSubmitTimers.clear();homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();});
+ server.on('close',()=>{clearTimeout(restoreTimer);for(const timer of classroomSubmitTimers.keys())clearTimeout(timer);classroomSubmitTimers.clear();homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();});
  async function observeExamUrl(url){const added=await homework.observeExam(active,url);if(added)emit('homework-update',{});return added;}
  return {server,canRestart,observeExamUrl,examSession:(id,activity)=>homeworkRunner.examSession(id,activity),start:async()=>{if(savedSession?.cookie)await restoreSession();return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});});},state};
 }

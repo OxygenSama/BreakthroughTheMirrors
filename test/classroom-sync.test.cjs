@@ -127,6 +127,12 @@ test('in-memory drafts have the same account and classroom boundaries as session
  const value={A:true};
  ui.saveDraft(id,'1',value);
  assert.equal(ui.readDraft(id,'1'),value);
+ ui.saveDraft(id,'1',{B:true},'first');
+ assert.equal(ui.readDraft(id,'1','second').B,undefined);
+ ui.clearDraft(id,'1','second');
+ assert.equal(ui.readDraft(id,'1','first').B,true);
+ ui.clearDraft(id,'1','first');
+ assert.equal(ui.readDraft(id,'1','first').B,undefined);
  assert.equal(ui.readDraft('99','1').A,undefined);
  ui.state.profile={id:'8'};
  assert.equal(ui.readDraft(id,'1').A,undefined);

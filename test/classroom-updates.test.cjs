@@ -14,6 +14,85 @@ test('PPT previews and submitted or published questions share one page-ordered s
  room.problems.unshift({...p,id:'b',pageIndex:1});
  assert.deepEqual(classroomQuestions(room).map(q=>q.id),['a','b','c']);
 });
+test('a same-numbered preview cannot fill a different publication',()=>{
+ const {currentQuestion}=require('../public/classroom-questions.js');
+ const preview={id:'5',questionRevision:'old',body:'old',type:1,submitted:true,submittedAnswer:['A']};
+ const live={id:'5',questionRevision:'new',pageIndex:4,type:4,body:'new'};
+ const room={presentationId:'7',slides:[{problem:preview,cover:'https://example.test/old.png'}],problems:[live]};
+ assert.equal(currentQuestion(room,'5'),live);
+ const [actual]=classroomQuestions(room);
+ assert.equal(actual.pageIndex,4);
+ assert.equal(actual.cover,undefined);
+ assert.equal(actual.submittedAnswer,undefined);
+ assert.equal(!!actual.submitted,false);
+ room.problems=[];
+ assert.equal(currentQuestion(room,'5'),preview);
+ assert.equal(classroomQuestions(room)[0].submitted,true);
+});
+
+test('late AI answers are ignored after changing a question and remain paused until both connections return',async()=>{
+ const app=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
+ const calls=[];
+ const question={id:'5',type:1,cover:'https://example.test/question.png',questionRevision:'first',dt:1700000000000};
+ const room={id:'1',classroomId:'42',slides:[],problems:[question]};
+ const context=vm.createContext({
+  window:{pojingClassroomQuestions:require('../public/classroom-questions.js'),pojingAIPolicy:require('../public/ai-policy.js')},
+  settings:{automation:true,courseAIPolicies:{7:{42:{generate:'on',submit:'on'}}}},
+  state:{profile:{id:'7'},connection:'connected',lesson:room},liveEventsReady:true,connectionData:{connections:[]},
+  api:(_path,body)=>new Promise(resolve=>calls.push({body,resolve})),renderProblems(){}
+ });
+ vm.runInContext(app.slice(app.indexOf('let aiReady='),app.indexOf('function connectionModelLabel(')),context);
+ vm.runInContext('aiReady=true;queueAI()',context);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].body.questionRevision,'first');
+ room.problems=[{...question,questionRevision:'second'}];
+ context.state.connection='connecting';
+ calls[0].resolve({answers:['A']});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(room.aiAnswers,undefined);
+ context.queueAI();
+ assert.equal(calls.length,1);
+ context.liveEventsReady=false;
+ context.state.connection='connected';
+ context.queueAI();
+ assert.equal(calls.length,1);
+ context.liveEventsReady=true;
+ room.aiAnswers=[{problemId:'5',questionRevision:'first',result:{answers:['A']}}];
+ context.queueAI();context.queueAI();
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].body.questionRevision,'second');
+ calls[1].resolve({answers:['B']});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(room.aiAnswers.length,1);
+ assert.equal(room.aiAnswers[0].questionRevision,'second');
+ assert.deepEqual(room.aiAnswers[0].result.answers,['B']);
+});
+
+test('replacing a question during image decoding neither forwards the attachment nor traps the picker',async()=>{
+ const app=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
+ for(const existing of [null,{image:'previous'}]){
+  const image=Promise.withResolvers(),picker={files:[{name:'local.png',type:'image/png',size:1}]};
+  const form={querySelector:selector=>selector==='.problem-ai-file'?picker:{}};
+  let current='old',solves=0;
+  const classroomSupplements=new Map();
+  if(existing)classroomSupplements.set('old',existing);
+  const context=vm.createContext({
+   task:fn=>fn,classroomSupplements,aiRequestKey:()=>current,renderProblems(){},
+   readAttachmentData:()=>image.promise,Image:class{async decode(){}},solveAI:()=>solves++
+  });
+  vm.runInContext(app.slice(app.indexOf('function bindClassroomSupplement('),app.indexOf('function renderProblems(')),context);
+  context.bindClassroomSupplement(form,'5','old');
+  const upload=picker.onchange();
+  assert.equal(classroomSupplements.get('old').reading,true);
+  current='new';
+  image.resolve('image');
+  await upload;
+  assert.equal(solves,0);
+  assert.equal(classroomSupplements.get('old'),existing??undefined);
+  assert.equal(classroomSupplements.has('new'),false);
+ }
+});
+
 test('blank markers identify separate groups and four answer fields',()=>{
  const result=fillQuestion({body:'1 [Blank 1] A Red. B Green. C Blue. D Black. 2 [Blank 2] A One. B Two. C Three. D Four. 3 [Blank 3] Text. 4 [Blank 4] End.'});
  assert.equal(result.blanks,4);
@@ -29,14 +108,14 @@ test('the automatic queue waits for a published fill-in slide and then renders t
   problems:[
    {id:'3',type:3,cover:'https://example.test/poll.png'},
    {id:'4',type:4,closed:true,cover:'https://example.test/closed.png'},
-   {id:'5',type:0,dt:1700000000000,body:'[Blank 1]'}
+   {id:'5',type:0,dt:1700000000000,body:'[Blank 1]',questionRevision:'first'}
   ]
  };
  let complete;
  const context=vm.createContext({
   window:{pojingClassroomQuestions:require('../public/classroom-questions.js'),pojingAIPolicy:require('../public/ai-policy.js')},
   settings:{automation:true,courseAIPolicies:{7:{42:{generate:'on',submit:'on'}}}},
-  state:{profile:{id:'7'},lesson:room},connectionData:{connections:[]},
+  state:{profile:{id:'7'},connection:'connected',lesson:room},liveEventsReady:true,connectionData:{connections:[]},
   api:(_path,body)=>{calls.push({...body});return new Promise(resolve=>{complete=resolve;});},
   renderProblems:()=>frames.push(vm.runInContext("({pending:aiRequests.has(aiRequestKey('5')),answer:state.lesson.aiAnswers?.[0]?.result})",context))
  });
@@ -45,7 +124,7 @@ test('the automatic queue waits for a published fill-in slide and then renders t
  assert.deepEqual(calls,[]);
  room.slides=[{cover:'https://example.test/fill.png',problem:{id:'5',type:4}}];
  vm.runInContext('queueAI();queueAI()',context);
- assert.deepEqual(calls,[{owner:'7',lessonId:'1',problemId:'5',dt:1700000000000,submit:false,automatic:true}]);
+ assert.deepEqual(calls,[{owner:'7',lessonId:'1',problemId:'5',questionRevision:'first',dt:1700000000000,submit:false,automatic:true}]);
  assert.equal(frames[0].pending,true);
  complete({answers:['Mapleton']});
  await new Promise(resolve=>setImmediate(resolve));

@@ -9,7 +9,7 @@ let manualExitAt=0;
 const classroomScanRequired = new Map(), classroomEntryErrors = new Set();
 const checkinResults = new Map();
 const checkinNotices = new Map();
-const draftKey=(lessonId,problemId)=>`pojing-draft:${state.profile?.id||'guest'}:${lessonId}:${problemId}`;
+const draftKey=(lessonId,problemId,revision)=>'pojing-draft:'+JSON.stringify([state.profile?.id,lessonId,problemId,revision]);
 function readAttachmentData(file){
  return new Promise((resolve,reject)=>{
   const reader=new FileReader;
@@ -18,18 +18,18 @@ function readAttachmentData(file){
   reader.readAsDataURL(file);
  });
 }
-function readDraft(lessonId,problemId){
- const key=draftKey(lessonId,problemId);
+function readDraft(lessonId,problemId,revision){
+ const key=draftKey(lessonId,problemId,revision);
  if(drafts.has(key))return drafts.get(key);
  try{return JSON.parse(sessionStorage.getItem(key)||'{}');}catch{return {};}
 }
-function saveDraft(lessonId,problemId,value){
- const key=draftKey(lessonId,problemId);
+function saveDraft(lessonId,problemId,value,revision){
+ const key=draftKey(lessonId,problemId,revision);
  drafts.set(key,value);
  try{sessionStorage.setItem(key,JSON.stringify(value));}catch{}
 }
-function clearDraft(lessonId,problemId){
- const key=draftKey(lessonId,problemId);
+function clearDraft(lessonId,problemId,revision){
+ const key=draftKey(lessonId,problemId,revision);
  drafts.delete(key);
  try{sessionStorage.removeItem(key);}catch{}
 }
@@ -503,16 +503,17 @@ function bindClassroomSupplement(form,id,request){
    const preview=new Image;
    preview.src=image;
    try{await preview.decode();}catch{throw Error('图片打不开，请换一张图片');}
-   if(classroomSupplements.get(request)!==draft)return;
+   if(classroomSupplements.get(request)!==draft||aiRequestKey(id)!==request)return;
    Object.assign(draft,{name:file.name,image,reading:false});
    void solveAI(id,{supplement:draft});
-  }catch(error){
-   if(classroomSupplements.get(request)===draft){
+  }finally{
+   // The teacher can replace this question while the image is decoding.
+   // Restoring the old preview must not leave the picker stuck on "reading".
+   if(draft.reading&&classroomSupplements.get(request)===draft){
     if(previous)classroomSupplements.set(request,previous);
     else classroomSupplements.delete(request);
-    renderProblems();
+    if(aiRequestKey(id)===request)renderProblems();
    }
-   throw error;
   }
  };
  upload.onclick=()=>picker.click();
@@ -556,8 +557,8 @@ function bindClassroomSupplement(form,id,request){
 function renderProblems(){
  const {classroomQuestions,supportsAI}=window.pojingClassroomQuestions;
  const room=state.lesson,owner=state.profile?.id,questions=classroomQuestions(room);
- const newProblem=room?.problems?.find(problem=>!knownPublications.has(problem.id)&&!problem.submitted&&!problem.closed);
- for(const problem of room?.problems||[])knownPublications.add(problem.id);
+ const newProblem=room?.problems?.find(problem=>!knownPublications.has(aiRequestKey(problem.id,problem.questionRevision))&&!problem.submitted&&!problem.closed);
+ for(const problem of room?.problems||[])knownPublications.add(aiRequestKey(problem.id,problem.questionRevision));
  if(newProblem)classroomProblemId=newProblem.id;
  const index=Math.max(0,questions.findIndex(problem=>problem.id===classroomProblemId));
  const problem=questions[index];
@@ -575,8 +576,9 @@ function renderProblems(){
  statusBadge.textContent=labels[status]||'';
  statusBadge.dataset.status=status;
  $('#problem-kind').classList.toggle('hidden',problem?.type!==3);
- const answer=room?.aiAnswers?.find(entry=>entry.problemId===problem?.id);
- const request=aiRequestKey(problem?.id);
+ const revision=problem?.questionRevision;
+ const answer=room?.aiAnswers?.find(entry=>entry.problemId===problem?.id&&entry.questionRevision===revision);
+ const request=aiRequestKey(problem?.id,revision);
  const supplement=classroomSupplements.get(request);
  const attempt=aiAttempted.get(request);
  const pending=aiRequests.has(request)||answer?.pending&&!attempt;
@@ -589,7 +591,7 @@ function renderProblems(){
  if(version===problemVersion)return;
  problemVersion=version;
  const host=$('#problems'),previousId=host.firstElementChild?.dataset.id;
- const questionChanged=previousId!==problem?.id;
+ const questionChanged=previousId!==problem?.id||host.firstElementChild?.dataset.questionKey!==request;
  const previous=questions.find(question=>question.id===previousId);
  const oldJump=!questionChanged&&host.querySelector('.problem-page-jump');
  const oldAI=!questionChanged&&host.querySelector(pending?'.problem-ai':'.problem-ai-fill');
@@ -614,7 +616,7 @@ function renderProblems(){
  const canSubmit=status==='open'||status==='closed'&&canRetry;
  const disabled=!canSubmit&&status!=='unpublished';
  const body=renderProblemBody(problem);
- const draft=readDraft(room.id,problem.id);
+ const draft=readDraft(room.id,problem.id,revision);
  const fields=problemFields(problem,draft,disabled,body.blanks);
  const hasPage=Number.isInteger(problem.pageIndex);
  const modelAvailable=supportsAI(problem.type)&&(status==='open'||status==='unpublished');
@@ -636,7 +638,7 @@ function renderProblems(){
   (pending||waitingForCover?'<div class="ai-explanation-pending" role="status"><span class="ai-breathing">'+generationLabel+'</span></div>':searchNotice)+
   (failure?'<div class="ai-explanation-failed" role="status"><div class="ai-explanation-scroll" tabindex="0" role="region" aria-label="AI 解题结果"><p class="problem-ai-error">'+esc(failure.message)+'</p></div></div>':'')+'</div>':'';
  const interactive=canSubmit&&!!fields;
- const stemKey=JSON.stringify([state.profile?.id,room.id,problem.id]);
+ const stemKey=request;
  const stemState=stemStates.get(stemKey);
  const title=problem.title&&problem.title!=='随堂题目'&&problem.title!==problem.body?problem.title:'';
  const stem=body.html?'<details class="problem-stem" data-stem-key="'+esc(stemKey)+'"'+(stemState?.open===false?'':' open')+'>'
@@ -650,6 +652,7 @@ function renderProblems(){
  host.innerHTML='<form class="problem" data-id="'+esc(problem.id)+'" data-status="'+status+'">'
   +stem+fields+results+(tools||submit?'<div class="problem-actions">'+(tools?'<div class="problem-tools">'+tools+'</div>':'')+submit+'</div>':'')+'</form>';
  const form=host.firstElementChild;
+ form.dataset.questionKey=request;
  const stemPanel=form.querySelector('.problem-stem');
  if(stemPanel){
   const stemSummary=stemPanel.querySelector('summary'),viewport=stemPanel.querySelector('.problem-stem-view');
@@ -716,19 +719,19 @@ function renderProblems(){
   if(state.lesson?.id===room.id)goToSlide(problem.pageIndex);
  });
  const ai=form.querySelector('.problem-ai');
- if(ai)ai.onclick=()=>solveAI(problem.id,{supplement:failure&&supplement?.image?supplement:undefined});
+ if(ai)ai.onclick=()=>{if(aiRequestKey(problem.id)===request)void solveAI(problem.id,{supplement:failure&&supplement?.image?supplement:undefined});};
  bindClassroomSupplement(form,problem.id,request);
  if(disabled||!fields)return;
  const readFields=()=>[1,2,3].includes(problem.type)?[...form.querySelectorAll('input:checked')].map(input=>input.value):
   body.blanks?[...form.querySelectorAll('[name=blank]')].map(input=>input.value.trim()):form.elements.text.value.trim();
  const currentQuestion=()=>!!owner&&state.profile?.id===owner&&state.lesson?.id===room.id&&
-  state.lesson.problems.some(item=>item.id===problem.id&&item.dt===problem.dt);
+  state.lesson.problems.some(item=>item.id===problem.id&&item.dt===problem.dt&&item.questionRevision===revision);
  const saveFields=(aiFilled=draft.aiFilled)=>{
-  if(state.profile?.id!==owner||state.lesson?.id!==room.id)return;
+  if(aiRequestKey(problem.id)!==request)return;
   const value=readFields();
   const data=[1,2,3].includes(problem.type)?Object.fromEntries(value.map(label=>[label,true])):
    body.blanks?{blanks:value}:{text:value};
-  saveDraft(room.id,problem.id,aiFilled?{...data,aiFilled:true}:data);
+  saveDraft(room.id,problem.id,aiFilled?{...data,aiFilled:true}:data,revision);
  };
  form.oninput=()=>saveFields();
  const fill=form.querySelector('.problem-ai-fill');
@@ -752,9 +755,9 @@ function renderProblems(){
   if(problem.type===4&&!body.blanks)result=result.split('\n').map(line=>line.trim());
   button.disabled=true;
   try{
-   const {submittedAnswer}=await api('/answer',{owner,lessonId:room.id,problemId:problem.id,dt:problem.dt,result,retry:status==='closed'});
+   const {submittedAnswer}=await api('/answer',{owner,lessonId:room.id,problemId:problem.id,questionRevision:revision,dt:problem.dt,result,retry:status==='closed'});
    if(!currentQuestion())return;
-   clearDraft(room.id,problem.id);
+   clearDraft(room.id,problem.id,revision);
    const live=state.lesson.problems.find(item=>item.id===problem.id);
    if(live){live.submitted=true;live.submittedAnswer??=submittedAnswer;renderProblems();}
    toast('答案已提交');
@@ -1034,7 +1037,7 @@ async function leaveClassroom(){
  manualExitAt=Date.now();
  leavingLesson=true;
  try{
-  for(const problem of window.pojingClassroomQuestions.classroomQuestions(state.lesson))clearDraft(id,problem.id);
+  for(const problem of window.pojingClassroomQuestions.classroomQuestions(state.lesson))clearDraft(id,problem.id,problem.questionRevision);
   let next;
   try{next=await api('/leave',{});}
   catch(error){
@@ -1208,7 +1211,8 @@ const classroomSearchLabels={
  empty:'联网搜索无匹配结果',
  failed:'联网搜索失败'
 };
-const aiRequestKey=id=>JSON.stringify([state.profile?.id,state.lesson?.id,id]);
+const aiRequestKey=(id,revision=window.pojingClassroomQuestions.currentQuestion(state.lesson,id)?.questionRevision)=>
+ JSON.stringify([state.profile?.id,state.lesson?.id,id,revision]);
 function activeAIPolicy(){return window.pojingAIPolicy.resolvePolicy(settings,state.profile?.id,state.lesson?.classroomId);}
 function classroomAIAvailable(policy){
  return settings.automation&&policy.generate&&(policy.modelId
@@ -1216,26 +1220,28 @@ function classroomAIAvailable(policy){
   : aiReady);
 }
 async function solveAI(id,{automatic=false,submit=false,supplement}={}){
- const room=state.lesson,request=aiRequestKey(id);
+ const room=state.lesson,question=window.pojingClassroomQuestions.currentQuestion(room,id);
+ const questionRevision=question?.questionRevision,request=aiRequestKey(id,questionRevision);
  if(!room||(!supplement&&aiRequests.has(request)))return;
- const existing=room.aiAnswers?.find(entry=>entry.problemId===id);
+ const matches=entry=>entry.problemId===id&&entry.questionRevision===questionRevision;
+ const existing=room.aiAnswers?.find(matches);
  if(!supplement&&(existing?.result||existing?.pending&&!aiAttempted.get(request)))return;
  if(supplement)supplement.sending=true;
  const operation={};
  aiAttempted.set(request,'');aiRequests.set(request,operation);renderProblems();
  try{
   const result=await api('/ai/solve',{
-   owner:state.profile?.id,lessonId:room.id,problemId:id,dt:room.problems?.find(item=>item.id===id)?.dt,
+   owner:state.profile?.id,lessonId:room.id,problemId:id,questionRevision,dt:room.problems?.find(item=>item.id===id)?.dt,
    submit,automatic,...(supplement?{supplement:{image:supplement.image}}:{})
   });
   if(aiRequestKey(id)!==request||aiRequests.get(request)!==operation)return;
   // The same result can arrive over the event stream before this HTTP response.
-  if(supplement||!state.lesson.aiAnswers?.some(entry=>entry.problemId===id&&entry.result)){
-   state.lesson.aiAnswers=[...(state.lesson.aiAnswers||[]).filter(entry=>entry.problemId!==id),{problemId:id,result}];
+  if(supplement||!state.lesson.aiAnswers?.some(entry=>matches(entry)&&entry.result)){
+   state.lesson.aiAnswers=[...(state.lesson.aiAnswers||[]).filter(entry=>entry.problemId!==id),{problemId:id,questionRevision,result}];
   }
   if(supplement){
-   const {aiFilled,...draft}=readDraft(room.id,id);
-   if(aiFilled)saveDraft(room.id,id,draft);
+   const {aiFilled,...draft}=readDraft(room.id,id,questionRevision);
+   if(aiFilled)saveDraft(room.id,id,draft,questionRevision);
   }
  }catch(error){
   if(aiRequestKey(id)===request&&aiRequests.get(request)===operation)aiAttempted.set(request,{message:error.message||'AI 未能生成答案',searchStatus:error.searchStatus});
@@ -1249,13 +1255,14 @@ async function solveAI(id,{automatic=false,submit=false,supplement}={}){
 }
 function queueAI(){
  const room=state.lesson,policy=activeAIPolicy();
- if(!room||automaticAI||!classroomAIAvailable(policy))return;
+ if(!room||!liveEventsReady||state.connection!=='connected'||automaticAI||!classroomAIAvailable(policy))return;
  const {classroomQuestions,supportsAI}=window.pojingClassroomQuestions;
  const questions=new Map(classroomQuestions(room).map(question=>[question.id,question]));
  const problem=room.problems.map(item=>questions.get(item.id)).find(item=>{
   if(!item?.published||item.closed||item.submitted||!supportsAI(item.type)||!item.cover)return false;
-  const request=aiRequestKey(item.id);
-  return !aiAttempted.has(request)&&!aiRequests.has(request)&&!room.aiAnswers?.some(entry=>entry.problemId===item.id);
+  const request=aiRequestKey(item.id,item.questionRevision);
+  return !aiAttempted.has(request)&&!aiRequests.has(request)&&
+   !room.aiAnswers?.some(entry=>entry.problemId===item.id&&entry.questionRevision===item.questionRevision);
  });
  if(!problem)return;
  automaticAI=true;
