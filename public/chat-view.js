@@ -123,7 +123,10 @@
   }
   try{
    for(;;){
-    const {value,done}=await reader.read();
+    let chunk;
+    try{chunk=await reader.read();}
+    catch(error){if(error?.name==='AbortError')throw error;throw Error(interrupted);}
+    const {value,done}=chunk;
     if(done)break;
     buffer+=decoder.decode(value,{stream:true});
     let index;

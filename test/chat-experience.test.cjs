@@ -61,3 +61,24 @@ test('Markdown tables keep rich cells, literal pipes and safe escaping',()=>{
  assert.match(table,/&lt;script&gt;无&lt;\/script&gt;/);
  assert.match(table,/<\/table><\/div><div class="chat-paragraph">下一段/);
 });
+
+test('history hides old provider error details without editing questions, partial replies or custom stop messages',()=>{
+ const history=require('../lib/chat-history.cjs').memoryChatHistory();
+ const old='模型接口返回 HTTP 401：拒绝访问\nprivate request information';
+ const partial={role:'assistant',content:'保留已经收到的正文',error:old};
+ const user={role:'user',content:old};
+ const stopped={role:'assistant',content:'写到一半',error:'已停止生成'};
+ const initial=[user,partial,stopped,{role:'assistant',content:'',error:'terminated'},{role:'assistant',content:'',error:'Unexpected token \'<\', "<sensitive..." is not valid JSON'}];
+ history.save('7',[{id:'a',title:'对话',messages:initial}]);
+ const messages=history.load('7')[0].messages;
+ assert.deepEqual(messages[0],user);
+ assert.equal(messages[1].content,partial.content);
+ assert.match(messages[1].error,/HTTP 401/);
+ assert.doesNotMatch(messages[1].error,/private/);
+ assert.deepEqual(messages[2],stopped);
+ assert.match(messages[3].error,/模型回复中断/);
+ assert.match(messages[4].error,/未返回 JSON/);
+ assert.equal(partial.error,old);
+ history.save('7',[{id:'a',title:'对话',messages}]);
+ assert.deepEqual(history.load('7')[0].messages,messages);
+});

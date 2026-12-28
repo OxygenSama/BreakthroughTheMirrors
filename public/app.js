@@ -2742,7 +2742,10 @@ async function resetChat(){
  try{
   const data=await api('/ai/chats');
   if(!currentChatSession(session))return;
-  chatState.threads=data.threads.map(t=>({...t,messages:t.messages.map(m=>({...m,pending:false}))}));
+  chatState.threads=data.threads.map(t=>({...t,messages:t.messages.map(message=>{
+   const interrupted=message.role==='assistant'&&message.pending&&!message.completedAt&&!message.error;
+   return {...message,pending:false,...(interrupted?{error:'回复中断，未收到完整内容'}:{})};
+  })}));
   chatState.active=chatState.threads[0]?.id||null;
   chatState.loaded=true;
   showChatDraft(chatState.threads[0]);
@@ -3115,7 +3118,35 @@ $('#chat-input').addEventListener('keydown',event=>{
   if(!chatState.busy)$('#chat-form').requestSubmit();
  }
 });
-function chatContext(messages){return messages.filter(m=>!m.error&&!m.pending&&(m.content||m.attachments?.length||m.images?.length)).slice(-20).map(m=>{if(m.role==='assistant')return {role:m.role,content:(m.content||'已生成图片')+(m.sources?.length?'\n\n来源：\n'+window.pojingChatView.sourcesMarkdown(m.sources):'')};const text=[m.content,...(m.attachments||[]).filter(a=>a.kind==='text').map(a=>'\n附件 '+a.name+'：\n'+a.text)].join('\n'),files=(m.attachments||[]).filter(a=>['image','file'].includes(a.kind));return {role:'user',content:files.length?[{type:'text',text:text||'请查看附件'},...files.map(a=>a.kind==='image'?{type:'image_url',image_url:{url:a.data}}:{type:'file',file:{filename:a.name,file_data:a.data}})]:text};});}
+function chatContext(messages){
+ // Keep complete turns together. A failed upload must not break the next request.
+ const selected=[];
+ for(let i=0;i<messages.length;i++){
+  const user=messages[i],reply=messages[i+1];
+  if(user.role!=='user'||user.error||user.pending||!(user.content||user.attachments?.length))continue;
+  if(!reply)selected.push(user);
+  else if(reply.role==='assistant'&&!reply.error&&!reply.pending&&(reply.content||reply.images?.length)){
+   selected.push(user,reply);
+  }
+ }
+ let start=Math.max(0,selected.length-20);
+ if(selected[start]?.role==='assistant')start++;
+ return selected.slice(start).map(message=>{
+  if(message.role==='assistant'){
+   const sources=message.sources?.length?'\n\n来源：\n'+window.pojingChatView.sourcesMarkdown(message.sources):'';
+   return {role:'assistant',content:(message.content||'已生成图片')+sources};
+  }
+  const attachments=message.attachments||[];
+  const text=[message.content,...attachments.filter(a=>a.kind==='text').map(a=>'\n附件 '+a.name+'：\n'+a.text)].join('\n');
+  const files=attachments.filter(a=>a.kind==='image'||a.kind==='file');
+  if(!files.length)return {role:'user',content:text};
+  const content=[{type:'text',text:text||'请查看附件'}];
+  for(const file of files)content.push(file.kind==='image'
+   ?{type:'image_url',image_url:{url:file.data}}
+   :{type:'file',file:{filename:file.name,file_data:file.data}});
+  return {role:'user',content};
+ });
+}
 $('#chat-form').onsubmit=async e=>{e.preventDefault();if(chatState.busy||chatAttaching||chatComposing||chatState.loading||chatState.loadError)return;const text=$('#chat-input').value.trim(),owner=state.profile?.id;if(!text&&!chatDraft.length)return;if(!owner||!chatState.connectionId){toast('登录后添加 AI 连接');return;}if(!chatState.active)newChat();const thread=chatState.threads.find(t=>t.id===chatState.active);thread.connectionId=chatState.connectionId;const first=!thread.messages.length;thread.messages.push({role:'user',createdAt:Date.now(),content:text,attachments:chatDraft.splice(0)});thread.draftText='';thread.draftAttachments=[];if(first)thread.title=window.pojingChatView.title(text||thread.messages[0].attachments[0].name);const messages=chatContext(thread.messages),reply={role:'assistant',createdAt:Date.now(),content:'',images:[],pending:true};thread.messages.push(reply);$('#chat-input').value='';$('#chat-input').style.height='auto';renderChatDraft();const session=chatSession,controller=new AbortController;chatState.busy=true;chatState.controller=controller;renderChat();const progressTimer=setInterval(()=>{if(!currentChatSession(session)||chatState.active!==thread.id)return;const node=$('#chat-messages').querySelector('[data-chat-index="'+(thread.messages.indexOf(reply))+'"] .chat-response-label');if(node)node.textContent=window.pojingChatProgress.label(reply);},500);
  let streamFrame=0;
  const renderStream=()=>{

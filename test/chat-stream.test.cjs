@@ -40,3 +40,76 @@ test('chat markdown preserves the relative levels of main and subsection heading
  const html=markdown('# 主标题\n## 分节\n### 小节');
  assert.match(html,/<h3>主标题<\/h3><h4>分节<\/h4><h5>小节<\/h5>/);
 });
+
+function configuredChat(fetcher){
+ const ai=new AI(fetcher);
+ ai.configure({url:'https://synthetic.example/v1',model:'fixture'});
+ return ai;
+}
+test('HTTP errors discard the response body and never repeat provider details',async()=>{
+ for(const status of [400,401,403,404,413,429,500,503]){
+  let read=false,cancelled=false;
+  const ai=configuredChat(async()=>({
+   ok:false,status,body:{async cancel(){cancelled=true;}},
+   async json(){read=true;return {error:{message:'private provider text'}};}
+  }));
+  const error=e=>e.message.startsWith('模型接口返回 HTTP '+status)&&!e.message.includes('private provider text');
+  await assert.rejects(ai.chatTurn([]),error);
+  assert.equal(read,false);
+  assert.equal(cancelled,true);
+  cancelled=false;
+  await assert.rejects(ai.complete([]),error);
+  assert.equal(cancelled,true);
+ }
+});
+test('model transport and invalid JSON errors do not include upstream content',async()=>{
+ const detail='sensitive response fixture';
+ const cases=[
+  [async()=>{throw Error(detail);},/模型连接失败/],
+  [async()=>new Response('<html>'+detail),/未返回 JSON/],
+  [async()=>Response.json({error:{message:detail}}),/模型服务返回错误/],
+  [async()=>Response.json(null),/模型.*格式异常/],
+  [async()=>new Response(null,{headers:{'content-type':'text/event-stream'}}),/模型回复中断/],
+  [async()=>new Response('data: null\n\n',{headers:{'content-type':'text/event-stream'}}),/模型流式响应格式异常/],
+  [async()=>new Response('data: {"error":{"message":"'+detail+'"}}\n\n',{headers:{'content-type':'Text/Event-Stream; charset=utf-8'}}),/模型服务返回错误/]
+ ];
+ for(const [fetcher,expected] of cases){
+  await assert.rejects(configuredChat(fetcher).chatTurn([]),e=>expected.test(e.message)&&!e.message.includes(detail));
+ }
+});
+test('a broken stream keeps the received text and releases its reader without forwarding network errors',async()=>{
+ let index=0,response;
+ const ai=configuredChat(async()=>response=new Response(new ReadableStream({pull(controller){
+  if(index++)controller.error(Error('private transport detail'));
+  else controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"已收到前半段"}}]}\n\n'));
+ }}),{headers:{'content-type':'text/event-stream'}}));
+ const pieces=[];
+ await assert.rejects(ai.chatTurn([],{onDelta:part=>pieces.push(part)}),e=>/模型回复中断/.test(e.message)&&!e.message.includes('private'));
+ assert.deepEqual(pieces,['已收到前半段']);
+ assert.equal(response.body.locked,false);
+});
+test('mixed-case event streams are parsed and late provider errors cannot complete a reply',async()=>{
+ const chat=text=>configuredChat(async()=>new Response(text,{headers:{'content-type':'Text/Event-Stream; Charset=UTF-8'}})).chatTurn([]);
+ const start='data: {"choices":[{"delta":{"content":"测试"}}]}\n\n';
+ assert.equal((await chat(start+'data: [DONE]\n\n')).reply,'测试');
+ await assert.rejects(chat(start+'data: {"error":{"message":"late error"}}\n\n'),/模型服务返回错误/);
+});
+
+test('malformed tool or image structures do not expose native errors and missing optional image parts stay harmless',async()=>{
+ const chat=message=>configuredChat(async()=>Response.json({choices:[{message}]})).chatTurn([]);
+ for(const message of [{tool_calls:{}},{tool_calls:[null]},{images:{url:'invalid'}},{tool_calls:[{function:{arguments:{}}}]}]){
+  await assert.rejects(chat(message),/模型响应格式异常/);
+ }
+ assert.equal((await chat({content:[null,{type:'text',text:'有效文本'}],images:[null]})).reply,'有效文本');
+});
+test('the in-app stream localizes an unexpected transport failure while retaining the received text',async()=>{
+ let index=0;
+ const data=new Response(new ReadableStream({pull(controller){
+  if(index++)controller.error(new TypeError('network failed'));
+  else controller.enqueue(new TextEncoder().encode('{"delta":"已收到的内容"}\n'));
+ }}));
+ const values=[];
+ await assert.rejects(readStream(data,part=>values.push(part)),/回复中断/);
+ assert.deepEqual(values,['已收到的内容']);
+ assert.equal(data.body.locked,false);
+});

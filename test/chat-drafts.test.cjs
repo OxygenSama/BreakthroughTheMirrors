@@ -295,3 +295,46 @@ test('a session change while finishing the first reply never sends the old quest
  assert.deepEqual(f.history.load('two'),[]);
  assert.equal(f.saved()[0].messages.at(-1).content,'answer');
 });
+
+test('failed, stopped and unfinished turns never resend their question or attachments in the next request',async()=>{
+ const f=await fixture();
+ const ok=[{role:'user',content:'保留的提问',attachments:[file('good')]},{role:'assistant',content:'保留的回答'}];
+ const broken=[{error:'模型接口返回 HTTP 413'},{error:'已停止生成'},{pending:true},{content:''}];
+ const history=[...ok,...broken.flatMap((props,i)=>[
+  {role:'user',content:'被排除的提问'+i,attachments:[file('bad'+i)]},
+  {role:'assistant',content:'半段回答',...props}
+ ])];
+ const before=structuredClone(history);
+ const next={role:'user',content:'下一条',attachments:[file('current')]};
+ const context=f.context.chatContext([...history,next]);
+ assert.equal(context.length,3);
+ assert.match(context[0].content,/sample good/);
+ assert.equal(context[1].content,'保留的回答');
+ assert.match(context[2].content,/sample current/);
+ assert.doesNotMatch(JSON.stringify(context),/被排除|半段|bad/);
+ assert.deepEqual(history,before);
+});
+test('old turns remain paired when the 20 message limit or an orphaned reply is reached',async()=>{
+ const f=await fixture();
+ const messages=[{role:'assistant',content:'无对应问题'}];
+ for(let i=1;i<=14;i++)messages.push({role:'user',content:'问题'+i},{role:'assistant',content:'回复'+i});
+ const context=f.context.chatContext([...messages,{role:'user',content:'新问题'}]);
+ assert.equal(context.length,19);
+ assert.equal(context[0].content,'问题6');
+ assert.equal(context.at(-2).content,'回复14');
+ assert.equal(context.at(-1).content,'新问题');
+ for(const [index,m] of context.entries())assert.equal(m.role,index%2?'assistant':'user');
+});
+test('reopening marks a partial stream as interrupted and keeps its local content out of model history',async()=>{
+ const f=await fixture();
+ const messages=[{role:'user',content:'旧问题',attachments:[file('previous')]},{role:'assistant',content:'还没写完',pending:true}];
+ f.history.save('one',[{id:'interrupted',title:'保留原文',messages}]);
+ await f.context.resetChat();
+ const restored=f.chatState.threads[0].messages;
+ assert.equal(restored[1].pending,false);
+ assert.match(restored[1].error,/回复中断/);
+ assert.equal(restored[1].content,'还没写完');
+ const sent=f.context.chatContext([...restored,{role:'user',content:'新提问'}]);
+ assert.equal(sent.length,1);
+ assert.equal(sent[0].content,'新提问');
+});
