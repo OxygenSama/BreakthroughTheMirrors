@@ -55,4 +55,10 @@ export default antfu(
       "no-console": "off",
     },
   },
+  {
+    files: ["migration/assets/*.cjs"],
+    rules: {
+      "no-console": "off",
+    },
+  },
 )
