@@ -398,7 +398,11 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
      if(!res.destroyed)return json(res,200,{job:homeworkRunner.requestExplanation(item)});
      return;
     }
-    if(url.pathname==='/api/homework/cancel')return json(res,200,{jobs:homeworkRunner.cancel(String(input.id))});
+    if(url.pathname==='/api/homework/cancel'){
+     if(input.retryAt!==undefined&&(!requestOwner||input.owner===undefined))
+      return json(res,409,{error:'请重新选择作业'});
+     return json(res,200,{jobs:homeworkRunner.cancel(String(input.id),{retryAt:input.retryAt})});
+    }
     if(url.pathname==='/api/homework/manual'){
      if(!requestOwner||String(input.owner)!==String(requestOwner))throw new PlatformError('请重新选择作业',409);
      const item=await homework.findItem(active,String(input.id));

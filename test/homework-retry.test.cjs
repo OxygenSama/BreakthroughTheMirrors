@@ -159,3 +159,147 @@ test('renderer declares lesson sorting from the real preceding script',()=>{
 });
 
 test('cancelling a scheduled retry prevents later work',async t=>{const f=fixture(t);await f.runner.requestStart(f.item);await f.runner.pump();f.runner.cancel(f.item.id);assert.equal(f.job.status,'cancelled');f.advance(60000);await f.runner.pump();assert.equal(f.counts.answers,1);});
+
+async function providerFixture(t,{status=429,headers={},limit=600,failures=1}={}){
+ const {AI}=require('../lib/ai.cjs');
+ let clock=Date.now(),attempts=0,writes=0;
+ const platform={profile:{id:'7'},epoch:0};
+ const item={id:'42:11',courseId:'42',type:5,title:'合成试卷'};
+ const model=new AI(async()=>{
+  if(++attempts<=failures)return new Response('upstream detail',{status,headers});
+  return Response.json({choices:[{message:{content:JSON.stringify({answers:[{id:'1',answer:['A']}]})}}]});
+ });
+ model.configure({url:'https://example.invalid/v1',model:'sample'});
+ const policy={autoStart:'on',generate:'on',submit:'off'};
+ const timing=()=>({has_limit:true,time_left:limit});
+ const runner=createHomeworkRunner({getPlatform:()=>platform,getSettings:()=>({homeworkCoursePolicies:{7:{42:policy}}}),
+  getAI:()=>model,now:()=>clock,homework:{scan:async()=>({items:[]})},makeExam:()=>({
+   async cover(){return {result:{status:0}};},
+   async start(){this.beforeStart();this.startRequested=true;this.onStartRequested?.();return {started:true};},
+   timing:async()=>timing(),
+   prepare:async()=>({questions:[{id:'1',type:1,body:'Pick alpha',options:[{label:'A',key:'A',content:'alpha'},{label:'B',key:'B',content:'beta'}]}],timing:timing()}),
+   async saveAnswers(){this.beforeWrite();writes++;return {saved:true,verifiedAnswers:1};}
+  })});
+ t.after(()=>runner.close());
+ await runner.requestStart(item);await runner.pump();
+ return {runner,item,policy,get job(){return runner.status()[0];},get attempts(){return attempts;},
+  get writes(){return writes;},get now(){return clock;},async tick(ms){clock+=ms;await runner.pump();}};
+}
+
+test('permanent provider rejections wait for manual repair and never invalidate the classroom session',async t=>{
+ for(const status of [400,401,402,403,404,405,413,415,422]){
+  const f=await providerFixture(t,{status});
+  assert.equal(f.job.status,'error');
+  assert.match(f.job.message,new RegExp('HTTP '+status));
+  assert.doesNotMatch(f.job.message,/upstream detail/);
+  assert.equal(f.job.retryAt,undefined);
+  await f.tick(30000);
+  assert.equal(f.attempts,1);assert.equal(f.writes,0);
+  assert.equal(f.job.canRetry,true);
+  await f.runner.retry(f.item.id);await f.tick(0);
+  assert.equal(f.attempts,2);assert.equal(f.writes,1);
+ }
+});
+test('provider throttling and maintenance respect relative and server-relative absolute retry times',async t=>{
+ const date='Fri, 01 Jan 2021 00:00:00 GMT';
+ for(const [status,headers,wait] of [
+  [429,{},60000],[429,{'Retry-After':'78'},78000],
+  [503,{date,'Retry-After':'Fri, 01 Jan 2021 00:01:18 GMT'},78000],
+  [429,{'Retry-After':'not a time'},60000],
+ ]){
+  const f=await providerFixture(t,{status,headers});
+  assert.equal(f.job.retryAt,f.now+wait);
+  assert.equal(f.job.modelRetryAt,f.now+wait);
+  await f.tick(wait-1);assert.equal(f.attempts,1);
+  await assert.rejects(f.runner.retry(f.item.id),/稍后重试/);
+  await f.tick(1);assert.equal(f.attempts,2);assert.equal(f.writes,1);
+  assert.equal(f.job.modelRetryAt,undefined);
+ }
+});
+test('a model retry can be cancelled without discarding the paper or starting another attempt',async t=>{
+ const f=await providerFixture(t),at=f.job.retryAt;
+ assert.throws(()=>f.runner.cancel(f.item.id,{retryAt:at+1}),/已变化/);
+ assert.equal(f.job.retryAt,at);
+ f.runner.cancel(f.item.id,{retryAt:at});
+ assert.equal(f.job.retryAt,undefined);
+ assert.equal(f.job.canRetry,true);
+ await assert.rejects(f.runner.retry(f.item.id),/稍后重试/);
+ await f.tick(61000);assert.equal(f.attempts,1);
+ await f.runner.retry(f.item.id);await f.tick(1);
+ assert.equal(f.job.status,'saved');assert.equal(f.writes,1);
+ assert.throws(()=>f.runner.cancel(f.item.id,{retryAt:at}),/已变化/);
+ assert.equal(f.job.status,'saved');
+});
+test('short-lived errors still recover but a retry after the usable deadline is not scheduled',async t=>{
+ for(const code of [408,425,500,502,503,504]){
+  const f=await providerFixture(t,{status:code});
+  assert.equal(f.job.retryAt,f.now+5000);
+  await f.tick(5000);
+  assert.equal(f.writes,1);
+ }
+ const f=await providerFixture(t,{limit:62});
+ assert.equal(f.job.retryAt,undefined);
+ await f.tick(70000);assert.equal(f.attempts,1);assert.equal(f.writes,0);
+});
+
+test('the desktop HTTP service cancels only the matching account and scheduled model retry',async t=>{
+ const {createServer}=require('../server.cjs');
+ const {ExamClient}=require('../lib/exam-client.cjs');
+ const {EventEmitter}=require('node:events');
+ const {setTimeout:wait}=require('node:timers/promises');
+ const owner='7',id='42:7',item={id,courseId:'42',type:5,leafId:'7',resourceId:'8',title:'阅读练习'};
+ const platform=Object.assign(new EventEmitter(),{profile:{id:owner},epoch:0,publicLesson:()=>null,cookie:()=>'',logout(){this.profile=null;},requireLogin(){assert.ok(this.profile);}});
+ const policy={autoStart:'on',generate:'on',submit:'immediate'};
+ const items=[];
+ t.mock.method(require('../lib/homework.cjs'),'createHomeworkService',()=>({scan:async()=>({items:structuredClone(items)})}));
+ t.mock.method(ExamClient.prototype,'cover',async()=>({result:{status:0}}));
+ t.mock.method(ExamClient.prototype,'start',async function(){
+  this.beforeStart();this.startRequested=true;this.onStartRequested();return {started:true};
+ });
+ t.mock.method(ExamClient.prototype,'timing',async()=>({has_limit:true,time_left:600}));
+ t.mock.method(ExamClient.prototype,'prepare',async()=>({
+  questions:[{id:'1',type:1,body:'Reading',options:[{label:'A',key:'A',content:'one'},{label:'B',key:'B',content:'two'}]}],
+  timing:{has_limit:true,time_left:600}
+ }));
+ const sent=[],nativeFetch=globalThis.fetch;
+ let origin;
+ t.mock.method(globalThis,'fetch',(target,opts)=>{
+  const url=new URL(target);
+  if(url.origin===origin)return nativeFetch(target,opts);
+  assert.equal(url.href,'https://fixture.invalid/v1/chat/completions');
+  sent.push(opts.method);
+  return Promise.resolve(new Response('private detail',{status:429,headers:{'Retry-After':'97'}}));
+ });
+ const app=createServer({platform,port:0,aiOwnerId:owner,aiConfig:{url:'https://fixture.invalid/v1',model:'test'},
+  getAutomationSettings:()=>({homeworkCoursePolicies:{7:{42:policy}}})});
+ origin=await app.start();
+ t.after(()=>new Promise(resolve=>{app.server.close(resolve);app.server.closeAllConnections();}));
+ const boot=await nativeFetch(origin+'/api/bootstrap').then(r=>r.json());
+ const request=async(path,data,status=200)=>{
+  const r=await nativeFetch(origin+'/api/homework'+path,{
+   method:data?'POST':'GET',headers:{'X-Local-Token':boot.token,'Content-Type':'application/json'},
+   body:data?JSON.stringify(data):undefined
+  });
+  const json=await r.json();assert.equal(r.status,status,json.error||path);return json;
+ };
+ await request('?refresh=1');
+ items.push({...item,publishedAt:Date.now(),deadline:Date.now()+600000});
+ await request('?refresh=1');
+ let job;
+ for(let i=0;i<100&&!job?.retryAt;i++){
+  await wait(50);job=(await request('/jobs?local=1')).jobs.find(x=>x.id===id);
+ }
+ assert.ok(job?.retryAt>Date.now()+90000,job?.message);
+ assert.doesNotMatch(job.message,/private detail/);
+ const {retryAt}=job;
+ await request('/cancel',{id,owner:'8',retryAt},409);
+ await request('/cancel',{id,retryAt},409);
+ await request('/cancel',{id,owner,retryAt:retryAt+1},400);
+ assert.equal((await request('/jobs?local=1')).jobs[0].retryAt,retryAt);
+ const [after]=(await request('/cancel',{id,owner,retryAt})).jobs;
+ assert.equal(after.retryAt,undefined);
+ assert.equal(after.modelRetryAt,retryAt);
+ assert.equal(after.canRetry,true);
+ assert.match((await request('/retry',{id,owner},400)).error,/稍后重试/);
+ assert.deepEqual(sent,['POST']);
+});

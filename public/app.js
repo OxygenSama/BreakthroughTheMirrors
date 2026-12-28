@@ -1664,6 +1664,18 @@ function homeworkWaitingMarkup(item,job){
 }
 function homeworkStageMarkup(item,job){
  if(job?.status==='waiting'&&!item.completed&&item.status!=='submitted')return '<span class="homework-current-stage">'+homeworkWaitingMarkup(item,job)+'</span>';
+ if(job?.status==='error'&&!item.completed&&item.status!=='submitted'&&!homeworkEnded(item,job)){
+  const due=job.retryAt||job.modelRetryAt;
+  if(Number.isFinite(due)&&due>Date.now()){
+   const end=homeworkDeadline(item,job);
+   const detail=esc(job.message||'处理失败');
+   const reason=job.modelRetryAt?'模型暂不可用':job.startUnconfirmed?'开卷待核对':job.failureStage==='save'?'保存失败':
+    job.failureStage==='start'?'开始失败':'生成失败';
+   const note=end&&due+(job.modelRetryAt?10000:0)>=end?'请及时手动作答':
+    '<span data-homework-countdown="'+due+'">'+homeworkCountdown(due)+'</span>后'+(job.retryAt?'自动重试':'可重试');
+   return '<span class="homework-current-stage" title="'+detail+'">'+reason+'，'+note+'</span>';
+  }
+ }
  if(homeworkEnded(item,job)&&!item.completed&&item.status!=='submitted'&&!job?.reviewPending&&
     !['submitted','submitting','error','platform','cancelled'].includes(job?.status))
   return '<span class="homework-current-stage">'+(job?.savedVerified?'答案已保存，请核对交卷状态':'已截止')+'</span>';
@@ -1959,6 +1971,7 @@ function homeworkPrimaryAction(item,job,{historical=false,previewStatus,preview}
    [item.status,job?.status,previewStatus].includes('submitted')||job?.reviewPending||job?.submissionIssue==='uncertain'||
    canTakeOver(item,job,previewStatus)||homeworkProgressStates.has(job?.status))return null;
  if(job?.startUnconfirmed)return job.canRetry?{route:'retry',label:'刷新状态'}:null;
+ if(job?.status==='error'&&job.modelRetryAt>Date.now())return null;
  if(job?.failureStage==='save'&&!homeworkSaveSynced(job,preview))return null;
  if(job?.canRetry&&job.failureStage!=='submit')return {route:'retry',label:job.failureStage==='save'?'重试保存':'重试生成'};
  if(job?.savedVerified||job?.status==='waiting'||job?.status==='platform'||job?.appStarted&&!job.interactive||
@@ -2010,7 +2023,8 @@ function updatePaperButtons(item,job,preview,actions){
  const adopt=$('#homework-plan-takeover'),official=$('#homework-plan-manual'),explain=$('#homework-plan-explanation');
  const placeholder=$('#homework-placeholder'),opening=homeworkOpening?.id===item.id;
  const confirming=!!confirmPaper;
- const canStop=!finished&&cancellableHomeworkStates.has(job?.status)&&job?.status!=='active';
+ const retryPending=job?.status==='error'&&Number.isFinite(job.retryAt)&&!homeworkEnded(item,job);
+ const canStop=!finished&&(retryPending||cancellableHomeworkStates.has(job?.status)&&job?.status!=='active');
  const ended=homeworkEnded(item,job);
  const unsynced=job?.failureStage==='save'&&job.canRetry&&!homeworkSaveSynced(job,preview);
  const showOfficial=!!manual&&(finished||job?.startUnconfirmed||job?.submissionIssue==='uncertain'||preview?.failed||job?.submissionIssue==='session'||
@@ -2025,15 +2039,15 @@ function updatePaperButtons(item,job,preview,actions){
  adopt.hidden=!resume||confirming;adopt.disabled=busy;
  generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary;
  generate.disabled=busy||!primary||unavailable||resume;
- generate.textContent=confirmStart?.action==='generate'?'开始并生成':primary?.label||(unsynced?'重试保存':'生成答案');
+ generate.textContent=confirmStart?.action==='generate'?'开始并生成':job?.status==='error'&&job.modelRetryAt>Date.now()?'等待重试':primary?.label||(unsynced?'重试保存':'生成答案');
  generate.title=unsynced?'请重新打开作业详情，核对当前试卷':generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':
   job?.failureStage==='save'?'重新保存当前试卷的答案':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
  send.hidden=finished||!!job?.startUnconfirmed;send.disabled=!submit;
  send.textContent=confirming?'确认提交':'提交试卷';
  $('#homework-plan-back').hidden=!confirming&&!confirmStart;
  cancel.hidden=!canStop;
- cancel.textContent=job?.status==='waiting'?'取消定时交卷':'停止处理';
- cancel.disabled=planCancelling||job?.status==='waiting'&&(planBusy||ended||homeworkSubmitDue(job));
+ cancel.textContent=retryPending?'取消自动重试':job?.status==='waiting'?'取消定时交卷':'停止处理';
+ cancel.disabled=planCancelling||retryPending&&planBusy||job?.status==='waiting'&&(planBusy||ended||homeworkSubmitDue(job));
  official.hidden=!showOfficial||confirming;official.disabled=busy;
  official.classList.toggle('is-loading',opening);
  official.textContent=opening?'正在打开…':manual||'查看原作业';
@@ -2288,13 +2302,16 @@ $('#homework-plan-cancel').onclick=async()=>{
  const item=planItem,owner=state.profile?.id;
  if(!item||!owner||planCancelling||$('#homework-plan-cancel').hidden)return;
  const job=homeworkJobFor(item);
- if(!cancellableHomeworkStates.has(job?.status)||job.status==='active')return;
+ const retryPending=job?.status==='error'&&Number.isFinite(job.retryAt);
+ if(retryPending){
+  if(planBusy||homeworkEnded(item,job))return;
+ }else if(!cancellableHomeworkStates.has(job?.status)||job.status==='active')return;
  if(job.status==='waiting'&&(planBusy||homeworkEnded(item,job)||homeworkSubmitDue(job))){showHomeworkJob();return;}
  const revision=planRevision;
  confirmPaper=confirmStart=null;
  planCancelling=true;planRequestError='';showHomeworkJob();
  pendingPlanRequests++;
- try{await api('/homework/cancel',{id:item.id,owner});await loadHomeworkJobs();}
+ try{await api('/homework/cancel',{id:item.id,owner,...(retryPending?{retryAt:job.retryAt}:{})});await loadHomeworkJobs();}
  catch(error){if(revision===planRevision)planRequestError=error.message;}
  finally{pendingPlanRequests--;if(revision===planRevision){planCancelling=false;showHomeworkJob();}}
 };

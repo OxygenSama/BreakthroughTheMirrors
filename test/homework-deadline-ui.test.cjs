@@ -282,3 +282,33 @@ test('a late reply from the first paper does not release a second pending operat
  await second;
  assert.equal(ui.canPromptUpdate(),true);
 });
+
+test('provider retry countdown runs on both surfaces and cancelling targets only the displayed retry',async()=>{
+ const {ui,item,job,list,result,control,render,calls,advance}=fixture();
+ Object.assign(job,{status:'error',failureStage:'prepare',interactive:false,message:'模型接口返回 HTTP 429',
+  modelRetryAt:start+23000,retryAt:start+23000,canRetry:true});
+ render();
+ for(const node of [list,result]){
+  assert.match(node.innerHTML,/自动重试/);
+  assert.match(node.innerHTML,/23 秒/);
+ }
+ assert.equal(control('cancel').textContent,'取消自动重试');
+ assert(!control('cancel').hidden);assert(control('generate').disabled);
+ assert.equal(ui.homeworkPrimaryAction(item,job),null);
+ advance(5000);ui.updateHomeworkClocks();
+ for(const node of [list,result])assert(node.clocks.some(x=>x.textContent==='18 秒'));
+ await control('cancel').onclick();
+ assert.deepEqual(calls,[['/homework/cancel',{id:'task',owner:'user',retryAt:start+23000}]]);
+});
+test('after cancelling automatic retry the provider wait expires without hiding the manual action',()=>{
+ const {ui,item,job,result,control,render,advance}=fixture();
+ Object.assign(job,{status:'error',failureStage:'prepare',interactive:false,message:'模型接口返回 HTTP 429',
+  modelRetryAt:start+12000,canRetry:true});
+ render();
+ assert(control('cancel').hidden);assert(control('generate').disabled);
+ assert.match(result.innerHTML,/12 秒/);assert.doesNotMatch(result.innerHTML,/自动重试/);
+ advance(12000);ui.updateHomeworkClocks();
+ assert.equal(ui.homeworkPrimaryAction(item,job).route,'retry');
+ assert(!control('generate').disabled);
+ assert.equal(control('generate').textContent,'重试生成');
+});
