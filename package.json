@@ -1,6 +1,7 @@
 {
   "name": "breakthroughthemirrors",
-  "version": "0.2.250",
+  "version": "0.2.251",
+  "releaseChannel": "preview",
   "private": true,
   "main": "electron/entry.cjs",
   "description": "破镜：雨课堂本地客户端",
@@ -12,6 +13,7 @@
     "check:release": "node scripts/audit-source.cjs",
     "check:publisher": "node scripts/publisher.cjs",
     "build:update": "node scripts/build-update.cjs",
+    "build:portable": "node scripts/build-portable.cjs",
     "start:service": "node server.cjs"
   },
   "engines": {

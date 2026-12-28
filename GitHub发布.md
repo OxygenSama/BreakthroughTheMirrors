@@ -1,10 +1,10 @@
 # GitHub 上传与发布步骤
 
-日常开发使用 [私有仓库的 main 分支](https://github.com/OxygenSama/BreakthroughTheMirrors/tree/main)。向 main 推送源码后，客户端仍会沿用当前版本。只有在 GitHub 发布了更高版本的正式 Release，客户端才会提示更新。
+日常开发使用 [公开仓库的 main 分支](https://github.com/OxygenSama/BreakthroughTheMirrors/tree/main)。推送源码或发布预发布版不会触发自动更新。客户端只接收版本号更高的正式 Release。提交历史和附件可供公众下载，请先检查文件内容和提交署名。
 
 ## 第一次在另一台电脑上取源码
 
-本机已经有仓库的情况下，请直接进入下面的日常流程。换电脑时，先给有权访问私库的 GitHub 账号配置 [SSH 密钥](https://docs.github.com/en/authentication/connecting-to-github-with-ssh)，再从一个新目录执行以下命令。首次连接时请对照 [GitHub 公布的主机指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)。
+下载源码可以直接使用 HTTPS。维护者如需推送，可为有写入权限的 GitHub 账号配置 [SSH 密钥](https://docs.github.com/en/authentication/connecting-to-github-with-ssh)，再从一个新目录执行以下命令。首次连接时请对照 [GitHub 公布的主机指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)。
 
 ```powershell
 git clone --branch main git@github.com:OxygenSama/BreakthroughTheMirrors.git desktop-client
@@ -17,7 +17,7 @@ npm.cmd run prepare:vault
 
 ## 日常上传
 
-以下命令在 `desktop-client` 中执行。示例假定要从 0.2.249 升到 0.2.250。
+以下命令在 `desktop-client` 中执行。示例假定从测试版 0.2.251 升到正式版 0.2.252。
 
 ### 1. 核对仓库并同步
 
@@ -38,6 +38,8 @@ npm.cmd version patch --no-git-tag-version
 ```
 
 这会更新 `package.json` 和 `package-lock.json`，不会生成提交或标签。把 `public/index.html` 中 `id="about-version"` 对应的数字同步为新版本，并在「更新历史」补充用户能看到的变化。仅维护文档时可以保留现有版本。
+
+测试版在 `package.json` 使用 `"releaseChannel": "preview"`，发布正式版时移除这个字段。两个渠道都使用三段数字版本号。不要仅把同一版本的预发布标志取消，否则已安装它的用户收不到升级。
 
 ### 3. 本机验证
 
@@ -69,7 +71,7 @@ git diff --cached
 ### 5. 提交并推送
 
 ```powershell
-git commit -m "更换模型接口时隔离密钥，保护未保存的 API 设置，更新到 0.2.250"
+git commit -m "准备破镜 0.2.252 正式版"
 git log -1 --format="%h %an <%ae> %s"
 git push -u origin main
 ```
@@ -84,22 +86,25 @@ git ls-remote origin refs/heads/main
 git status -sb
 ```
 
-前两条输出的提交哈希应相同。浏览器打开 [main](https://github.com/OxygenSama/BreakthroughTheMirrors/tree/main)，确认仓库显示 Private，文件和提交说明符合预期。
+前两条输出的提交哈希应相同。浏览器打开 [main](https://github.com/OxygenSama/BreakthroughTheMirrors/tree/main)，确认文件和提交说明符合预期。
 
 ## 制作签名更新包
 
-从 0.2.229 起，Windows x64 桌面端可以安装签名的应用更新包。首次从更早版本迁移时，请先按 [源码说明](README.md#在-windows-上运行) 启动新版。第一次安装仍需要完整的桌面运行环境。
+Windows x64 桌面端从 0.2.229 起可安装签名的应用更新包。首次使用或从更早版本迁移时，请先按 [运行说明](README.md#下载-windows-x64-版) 下载并解压完整 ZIP。
 
 在发布用的 Windows 账户下，确认提交已经过审查、`git status --short` 没有输出，再运行以下命令。
 
 ```powershell
 npm.cmd run check:publisher
 npm.cmd run build:update
+npm.cmd run build:portable
 $version = (Get-Content -LiteralPath .\package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
 Get-FileHash -LiteralPath ".\dist\BreakthroughTheMirrors-$version-win-x64.pjupdate" -Algorithm SHA256
+Get-FileHash -LiteralPath ".\dist\BreakthroughTheMirrors-$version-win-x64.zip" -Algorithm SHA256
 ```
 
-- 构建脚本检查 Git 暂存区，从通过检查的 Git 对象生成 [Electron ASAR](https://www.electronjs.org/docs/latest/tutorial/asar-archives)，验证签名后输出 `dist\BreakthroughTheMirrors-版本号-win-x64.pjupdate`。不要更改文件名。发布包不含本机资料、测试、依赖目录或私钥。
+- `build:update` 检查 Git 暂存区，从通过检查的 Git 对象生成 [Electron ASAR](https://www.electronjs.org/docs/latest/tutorial/asar-archives)，验证签名后输出 `dist\BreakthroughTheMirrors-版本号-win-x64.pjupdate`。不要更改文件名。更新包不含本机资料、测试、依赖目录或私钥。
+- `build:portable` 在独立目录按锁文件安装依赖，生成 `dist\BreakthroughTheMirrors-版本号-win-x64.zip`。解压后直接运行 EXE，检查版本、更新状态及首次启动。ZIP 中保留 Electron 许可、图标、凭据助手和运行依赖。客户端验证的是更新包签名，ZIP 和 EXE 没有 Windows 代码签名。
 - `lib/update-key.cjs` 保存客户端信任的 Ed25519 公钥。发布私钥只存放在 `%LOCALAPPDATA%\BreakthroughTheMirrors\Publishing\publisher-v1.enc`，由 Windows 当前账户加密保护。请妥善备份该账户和系统恢复资料。单独拷贝密钥文件到新账户通常无法解密。不要将该目录提交、上传或作为附件发送。
 - 克隆仓库、日常发布和换电脑时都不要重新初始化密钥。`node scripts/publisher.cjs --initialize` 只用于建立独立发行渠道时首次配置，已有配置会拒绝覆盖。私钥丢失或需要更换时，请通过受信任的完整版本分发新公钥，旧客户端无法直接接受换钥后的更新。
 - 更新包复用已有的 Electron、运行依赖及本地凭据助手。变更这些组件时，请提供新的完整运行环境及说明。若以后制作普通安装包，基础程序需保留 `electron/entry.cjs`、`package-lock.json`、`native/Vault.cs` 和公钥，凭据助手与图标放在解包目录。
@@ -107,18 +112,18 @@ Get-FileHash -LiteralPath ".\dist\BreakthroughTheMirrors-$version-win-x64.pjupda
 ## 准备好分发文件后再发布
 
 1. 打开 [新建 Release](https://github.com/OxygenSama/BreakthroughTheMirrors/releases/new)，选定上一步已验证的提交。若目标是 main，请先确认分支顶端仍然是这个提交。
-2. 创建与软件版本对应的标签，例如 `v0.2.250`。填写版本标题和简明更新内容。更换版本时使用新标签。
-3. 将对应版本的 `.pjupdate` 作为发布附件上传，核对版本、文件名、大小和 SHA-256。另有普通安装包时，先在干净环境验收，再附上安装包和校验值。不要把私钥、令牌或用户目录一起上传。
-4. 未准备好时保存草稿。确认可以分发后，取消预发布勾选并选择 **Publish release**。详见 [GitHub 发布管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
-5. 在支持签名更新的较低版本中点「检查更新」，依次核对下载、安装、稍后重启、下一次启动后的版本号。再验证关闭自动更新后的手动检查。私库的发布内容仅对有访问权限的账号可见。
+2. 创建对应版本的标签，例如正式版 `v0.2.252`。填写版本标题和简明更新内容。更换版本时使用新标签。
+3. 将同一提交生成的 Windows ZIP 和 `.pjupdate` 上传为发布附件，核对版本、文件名、大小和 SHA-256。不要上传私钥、令牌或用户目录。
+4. 测试版勾选 **Set as a pre-release**，不设为 Latest。正式版取消预发布勾选。确认附件齐全后选择 **Publish release**。详见 [GitHub 发布管理](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
+5. 退出正在运行的开发版，从独立目录启动已解压的低版本测试版。点击「检查更新」，核对下载、安装、稍后重启和下一次启动的版本。另行验证关闭自动更新后的手动安装。不要用已切到正式版的源码目录代替旧客户端。
+6. 正式版发布并验证成功后，在 GitHub 的 Releases 页面核对测试版本号，再删除对应的预发布记录和附件。保留可回溯的源码与提交记录。
 
 ## 在客户端检查更新
 
 - **入口**在「设置 → 关于破镜」。默认启用自动更新，检查成功后间隔 24 小时。程序关闭期间不会运行。下次启动、从休眠恢复或回到窗口时会核对是否到期。关闭开关后仍可手动检查，发现新版再点「安装更新」。
 - **失败重试**依次等待 15 分钟、1 小时、4 小时、24 小时，后续每天重试。检查或下载期间中断退出，下一次启动将这次中断计作一次失败。关闭开关会取消尚未完成的自动下载，主动取消不计入失败。
 - **服务器等待时间**从收到响应时算起。若 GitHub 限流或临时维护并指定等待时间，自动检查与手动重试均需等到允许的时间。系统时间调回到更早的日期后，应用按剩余间隔重新安排检查。
-- **私库授权**使用独立的 GitHub API 权限。Git 的 SSH 密钥仅用于同步源码。点「检查更新」，出现「私库授权」时打开创建令牌的链接，选择该仓库所属账号和 **Only select repositories**，仅选本仓库，权限设为 **Contents → Read-only**，填写合适的有效期。参见 [细粒度令牌管理](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) 和 [Releases 接口权限](https://docs.github.com/en/rest/releases/releases#list-releases)。
-- **验证并保存**时将令牌仅粘贴到本机授权框。验证成功后加密保存，失效或到期可在「管理授权」更换或移除。移除本地授权后，如需彻底停用，请在 GitHub 一并撤销。不要把令牌写入源码、命令行、截图或安装包。也可以跳过授权，登录 GitHub 后通过浏览器查看[发布页](https://github.com/OxygenSama/BreakthroughTheMirrors/releases)。
+- **公开更新**直接查询 [GitHub 发布页](https://github.com/OxygenSama/BreakthroughTheMirrors/releases)。客户端不读取旧版更新凭据，也不需要 GitHub 账号。仅有测试版或同版本时，检查结果为「暂无新的正式版」。
 - **发现新版**后，客户端只处理更高的三段数字正式版本，跳过草稿和预发布。下载前会核对 [GitHub 附件元数据](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。没有匹配附件或新版本需要不同运行环境时，点「查看新版」打开发布页。
 - **静默安装**会校验附件 SHA-256、发布签名、版本及运行环境，写入独立的本机版本目录。不会执行发布页里的安装程序。校验失败时保留现有版本，稍后可重试。
 - **重启生效**可选「稍后」或「立即重启」。上课、等待自动开始、答题、部署听力模型或生成回复时会推迟更新重启。重启前会确认草稿已保存。若第一次启动新版时未能完成页面加载，下次打开会恢复上一个可用版本。已回退的同一版本需主动点「重试安装」。

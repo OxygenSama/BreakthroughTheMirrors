@@ -15,14 +15,10 @@ function setup(t,fetcher,options={}){
  const ipcMain={handle:(name,fn)=>handlers.set(name,fn),removeHandler:name=>handlers.delete(name)};
  const event={sender:webContents,senderFrame:mainFrame};
  const call=(name,...args)=>handlers.get('updates-'+name)(event,...args);
- const saved=new Map();
- const vault={
-  load:file=>saved.get(file),
-  save(file,obj){saved.set(file,obj);fs.writeFileSync(file,'encrypted-placeholder');},
-  remove(file){saved.delete(file);fs.unlinkSync(file);}
- };
+ const {legacyFile,...config}=options;
+ if(legacyFile)fs.writeFileSync(path.join(directory,'release-token.enc'),legacyFile);
  const controller=bindUpdates({ipcMain,powerMonitor:monitor,shell:{openExternal:url=>opened.push(url)},
-  window,origin,directory,vault,currentVersion:'1.0.0',fetcher,startupDelayMs:60000,...options});
+  window,origin,directory,currentVersion:'1.0.0',fetcher,startupDelayMs:60000,...config});
  controller.start();
  t.after(()=>{controller.stop();fs.rmSync(directory,{recursive:true,force:true});});
  return {call,handlers,controller,mainFrame,event,directory,monitor,opened,events,window};
@@ -70,7 +66,6 @@ test('returning to the window keeps a service retry deadline and releases focus 
  }
  assert.equal(requests,1);
  assert.equal(call('status').nextCheckAt,blocked.retryAt);
- assert.equal((await call('access','x'.repeat(24))).error,'network');
  controller.stop();
  assert.equal(window.listenerCount('focus'),0);
  assert.equal(monitor.listenerCount('resume'),0);
@@ -86,36 +81,32 @@ test('window identity, top frame, and exact origin gate the updater even for rea
   mainFrame.url='http://127.0.0.1:12345/';
  }
 });
-test('private access is verified before encryption, replacement is atomic and no secrets leave the main process',async t=>{
- const good='A'.repeat(64),wrong='B'.repeat(64);
- const {call,events,directory,opened}=setup(t,async(_url,{headers})=>{
-  return headers.Authorization==='Bearer '+good?Response.json([]):new Response('denied',{status:404});
- });
+test('the public updater exposes no credential IPC and a missing release feed can be opened as a fallback',async t=>{
+ const {call,opened,handlers}=setup(t,async()=>new Response(null,{status:404}));
+ assert.deepEqual([...handlers.keys()].sort(),[
+  'updates-check','updates-enable','updates-install','updates-open','updates-restart','updates-status'
+ ]);
+ const bridge={};
+ const source=fs.readFileSync(path.join(__dirname,'../electron/preload.cjs'),'utf8');
+ require('node:vm').runInNewContext(source,{require:name=>{
+  assert.equal(name,'electron');
+  return {contextBridge:{exposeInMainWorld:(_,value)=>Object.assign(bridge,value)},ipcRenderer:{sendSync:()=>null}};
+ }});
+ assert.equal('setUpdateAccess' in bridge,false);
+ assert.equal(typeof bridge.checkUpdates,'function');
  const denied=await call('check');
  assert.equal(denied.error,'access');
- assert.equal(denied.hasToken,false);
+ assert.equal('hasToken' in denied,false);
+ assert.deepEqual(opened,[]);
  await call('open');
  assert.deepEqual(opened,[RELEASES_URL]);
- assert.equal((await call('access','   ')).error,'invalid-token');
- assert.equal((await call('access',wrong)).error,'access');
- assert.deepEqual(fs.readdirSync(directory),['updates.json']);
- const allowed=await call('access',good);
- assert.equal(allowed.error,'');
- assert.equal(allowed.state.hasToken,true);
- assert.equal((await call('access',wrong)).error,'access');
- assert.equal((await call('check')).error,'');
- assert.equal(call('status').hasToken,true);
- const exposed=JSON.stringify({...events,allowed})+fs.readFileSync(path.join(directory,'updates.json'),'utf8');
- for(const secret of [good,wrong])assert(!exposed.includes(secret));
- const removed=await call('access',null);
- assert.equal(removed.state.hasToken,false);
- assert.equal((await call('check')).error,'access');
 });
 test('errors and old cached releases are distinguishable and a disabled switch does not promise a retry',()=>{
  const state={enabled:true,checking:false,lastCheckedAt:Date.now(),nextCheckAt:Date.now()+1800000};
- assert.match(describe(state).status,/已是最新/);
- assert.match(describe({...state,error:'access',hasToken:false}).status,/尚未授权/);
- assert.match(describe({...state,error:'access',hasToken:true}).status,/检查授权/);
+ const normal=describe(state),denied=describe({...state,error:'access'});
+ assert.match(normal.status,/暂无新的正式版/);
+ assert.match(denied.status,/暂时无法读取发布信息/);
+ assert.doesNotMatch(denied.status+denied.detail,/私库|授权|令牌/);
  assert.match(describe({...state,error:'network'}).detail,/重试/);
  assert.doesNotMatch(describe({...state,error:'network',enabled:false,nextCheckAt:0}).detail,/重试/);
  const cached=describe({...state,error:'timeout',available:{version:'1.2.3'}});
@@ -212,56 +203,54 @@ test('unsupported or missing package uses manual release page without executing 
  }
 });
 
-test('an asset failure retries later and preserves verified authorization and version',async t=>{
- const key='K'.repeat(54),wrong='L'.repeat(55);
+test('an asset failure schedules a retry while retaining the verified public release',async t=>{
  let shouldFail=true;
- const api=installation({download:async({token})=>{
-  assert.equal(token,key);
+ const api=installation({download:async options=>{
+  assert.equal('token' in options,false);
   if(shouldFail)throw Object.assign(Error('hidden'),{code:'signature'});
   return Buffer.from('package');
  }});
- const {call,events,directory}=setup(t,(_url,{headers})=>headers.Authorization==='Bearer '+key?stable():new Response('',{status:404}),api);
- const result=await call('access',key);
- assert.equal(result.error,'');
- assert(result.state.hasToken);
- assert.equal(result.state.available.version,'1.1.0');
- await new Promise(resolve=>setImmediate(resolve));
- const failed=call('status');
+ const {call,events,directory}=setup(t,stable,api);
+ const failed=await call('check');
+ assert.equal(failed.available.version,'1.1.0');
  assert.equal(failed.installation.phase,'failed');
  assert.equal(failed.error,'signature');
  assert(failed.nextCheckAt>Date.now()+14*60000);
- assert.equal((await call('access',wrong)).error,'access');
- assert.match(describe(call('status')).detail,/授权/);
  shouldFail=false;
  assert.equal((await call('install')).installation.phase,'ready');
  const exposed=JSON.stringify(events)+fs.readFileSync(path.join(directory,'updates.json'),'utf8');
- for(const hidden of [key,wrong,'hidden'])assert(!exposed.includes(hidden));
+ assert(!exposed.includes('hidden'));
 });
 
-for(const replacement of [false,true])test('authorization closes before downloading a private update, replacement='+replacement,async t=>{
- let available=false;
- const late=Promise.withResolvers();
- const prior='P'.repeat(52),next='N'.repeat(52);
- const api=installation({download:async({token})=>{assert.equal(token,next);return late.promise;}});
- const {call}=setup(t,(_url,{headers})=>{
-  const auth=headers.Authorization;
-  return auth==='Bearer '+next?stable():auth==='Bearer '+prior&&!available?Response.json([]):new Response('',{status:404});
- },api);
- if(replacement){
-  assert.equal((await call('access',prior)).error,'');
-  available=true;
-  assert.equal((await call('access','Z'.repeat(52))).error,'access');
- }
- const response=await call('access',next);
+for(const manual of [false,true])test('public checks and downloads ignore old credentials, manual='+manual,async t=>{
+ const legacyFile='encrypted-placeholder',operations=[],requests=[],downloads=[];
+ const api=installation({
+  legacyFile,
+  vault:new Proxy({},{get(_,key){operations.push(key);throw Error('unreadable credential');}}),
+  download:async options=>{downloads.push(options);return Buffer.from('package');}
+ });
+ const {call,directory,events}=setup(t,(_url,options)=>{requests.push(options);return stable();},api);
+ if(manual)call('enable',false);
+ const response=await call('check');
  assert.equal(response.error,'');
- assert.equal(response.state.hasToken,true);
- assert.equal(response.state.installation.phase,'downloading');
- assert.equal(response.state.checking,true);
- assert.equal(api.updateStore.ready(),'');
- assert(!JSON.stringify(response).includes(next));
- late.resolve(Buffer.from('package'));
- await new Promise(resolve=>setImmediate(resolve));
+ if(manual){
+  assert.equal(response.installation.phase,'idle');
+  await call('install');
+ }
  assert.equal(call('status').installation.phase,'ready');
+ assert.deepEqual(operations,[]);
+ assert.equal(requests.length,manual?2:1);
+ for(const request of requests){
+  assert.equal(request.credentials,'omit');
+  assert(!new Headers(request.headers).has('authorization'));
+  assert(!new Headers(request.headers).has('cookie'));
+ }
+ assert.equal(downloads.length,1);
+ assert.equal('token' in downloads[0],false);
+ assert.equal(fs.readFileSync(path.join(directory,'release-token.enc'),'utf8'),legacyFile);
+ const exposed=JSON.stringify(events)+fs.readFileSync(path.join(directory,'updates.json'),'utf8');
+ assert(!exposed.includes(legacyFile));
+ assert(events.every(event=>!('hasToken' in event[1])));
 });
 
 test('a failed trial stays blocked until explicit retry',async t=>{

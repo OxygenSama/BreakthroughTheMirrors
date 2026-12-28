@@ -19,8 +19,15 @@ if (!existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeM
 
   const [version] = Resource.VersionInfo.fromEntries(resources.entries);
   const language = { lang: 1033, codepage: 1200 };
+  const portable = process.argv.includes('--portable');
+  if (portable) {
+    const release = require('../package.json').version;
+    version.setFileVersion(release, language.lang);
+    version.setProductVersion(release, language.lang);
+  }
   version.setStringValues(language, {
     ...version.getStringValues(language),
+    ...(portable ? {CompanyName:'破镜'} : {}),
     FileDescription: '破镜',
     ProductName: '破镜',
     InternalName: 'BreakthroughTheMirrors',

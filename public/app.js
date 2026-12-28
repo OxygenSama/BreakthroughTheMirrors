@@ -1484,6 +1484,7 @@ $('#ai-test').onclick=task(async()=>{
 
 const runtimeInfo=window.pojingDesktop?.runtimeInfo;
 if(runtimeInfo?.version)$('#about-version').textContent=runtimeInfo.version;
+$('#about-preview').hidden=runtimeInfo?.preview!==true;
 
 let connectionData={connections:[]};
 function editConnection(connection){

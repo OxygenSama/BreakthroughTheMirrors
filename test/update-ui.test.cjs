@@ -31,7 +31,7 @@ async function fixture(initial=snapshot('idle'),overrides={}){
  const document={
   getElementById:get,get hidden(){return flags.hidden;},hasFocus:()=>flags.focused,
   activeElement:{matches:()=>flags.editing},
-  querySelector:selector=>selector.startsWith('dialog')?flags.otherDialog||get('update-dialog').open:flags.popover,
+  querySelector:selector=>selector.startsWith('dialog')?flags.otherDialog:flags.popover,
  };
  const desktop={
   updateStatus:async()=>initial,onUpdateChange:fn=>{change=fn;},
@@ -85,16 +85,34 @@ test('phase labels and progress outrank a concurrent check and suppress prematur
  assert.deepEqual(f.calls,[]);
 });
 
-test('the check-only bridge keeps its name and release link, and private access has no added caption',async()=>{
+test('the check-only bridge links to public releases and shows a retry time on failure',async()=>{
  const f=await fixture(snapshot('idle',{installation:null}),{installUpdate:undefined,restartForUpdate:undefined});
  assert.equal(f.get('automatic-updates-label').textContent,'自动检查更新');
  assert.equal(f.get('view-release').hidden,false);
  await f.get('view-release').onclick();
  assert.deepEqual(f.calls,['release']);
- f.change({enabled:true,hasToken:false,error:'access',nextCheckAt:Date.now()});
- assert.equal(f.get('update-time').hidden,true);
- assert.equal(f.get('update-access').hidden,false);
+ f.change({enabled:true,error:'access',nextCheckAt:Date.now()+60000});
+ assert.equal(f.get('update-time').hidden,false);
+ assert.match(f.get('update-time').textContent,/重试/);
+ assert.equal(f.get('view-release').hidden,false);
+ assert.equal(f.get('view-release').textContent,'查看发布页');
  assert.equal(f.get('update-action').hidden,true);
+});
+
+test('a public preview with no newer stable release explains its state without asking for sign-in',async()=>{
+ const f=await fixture(snapshot('idle',{available:null}));
+ assert.equal(f.get('update-status').textContent,'尚未检查更新');
+ assert.equal(f.get('update-time').hidden,true);
+ f.change(snapshot('idle',{available:null,lastCheckedAt:Date.now()}));
+ assert.equal(f.get('update-status').textContent,'暂无新的正式版');
+ assert.match(f.get('update-time').textContent,/上次检查/);
+ assert.equal(f.get('update-action').hidden,true);
+ assert.equal(f.get('view-release').hidden,true);
+ for(const error of ['access','network','rate-limit','timeout']){
+  f.change(snapshot('idle',{available:null,error}));
+  assert.equal(f.get('view-release').hidden,false);
+  assert.doesNotMatch(f.get('update-status').textContent,/授权|令牌|私库|登录/);
+ }
 });
 
 test('manual checking while disabled offers a separate install action, and incompatible releases stay manual',async()=>{

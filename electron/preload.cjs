@@ -12,7 +12,6 @@ contextBridge.exposeInMainWorld('pojingDesktop',{
  installUpdate:()=>ipcRenderer.invoke('updates-install'),
  restartForUpdate:()=>ipcRenderer.invoke('updates-restart'),
  openRelease:()=>ipcRenderer.invoke('updates-open'),
- setUpdateAccess:value=>ipcRenderer.invoke('updates-access',value),
  onUpdateChange:callback=>{
   const listener=(_event,state,notify)=>callback(state,notify);
   ipcRenderer.on('updates-changed',listener);

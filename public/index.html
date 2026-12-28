@@ -139,10 +139,6 @@
 <div class="setting-row"><span>主题色</span>
 <div class="theme-swatches" role="group" aria-label="主题色"><button type="button" data-theme-color="pink" title="浅粉" aria-label="浅粉"></button><button type="button" data-theme-color="lavender" title="浅紫" aria-label="浅紫"></button><button type="button" data-theme-color="blue" title="浅蓝" aria-label="浅蓝"></button><button type="button" data-theme-color="peach" title="浅杏" aria-label="浅杏"></button></div></div>
 <div class="setting-row"><span id="glass-setting-label">亚克力效果</span><input id="glass-setting" type="checkbox" role="switch" aria-labelledby="glass-setting-label"></div></div>
-<div class="card connection-card">
-<h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
-</div>
-<div class="settings-column">
 <div class="card api-card">
 <div class="api-heading"><h2>API 设置</h2><button id="api-help" type="button" aria-label="配置 API 连接" title="配置 API 连接" aria-haspopup="dialog" aria-controls="api-help-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.25"/><path d="M9.65 9a2.4 2.4 0 0 1 4.7.65c0 1.5-2.35 1.9-2.35 3.65m0 3.15h.01"/></svg></button></div><p id="api-account-hint" class="muted">登录后可添加连接</p>
 <fieldset id="api-account-controls" disabled>
@@ -157,9 +153,13 @@
 <div class="api-actions"><button class="secondary" form="ai-form" type="submit">保存配置</button><button id="ai-test" class="secondary" type="button">测试连接</button></div>
 </fieldset>
 </div>
+</div>
+<div class="settings-column">
+<div class="card connection-card">
+<h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span id="about-version">0.2.250</span></div>
+<h2>关于破镜</h2><span class="version-label"><span id="about-version">0.2.251</span><span id="about-preview" hidden>测试版</span></span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -171,7 +171,6 @@
 <progress id="update-progress" class="task-progress-bar" aria-label="更新进度" max="100" hidden></progress>
 </div>
 <div class="update-actions">
-<button type="button" id="update-access" aria-haspopup="dialog" aria-controls="update-dialog" hidden>私库授权</button>
 <button type="button" id="check-updates" class="secondary">检查更新</button>
 <button type="button" id="view-release" class="primary" hidden>查看新版</button>
 <button type="button" id="update-action" class="primary" hidden>安装更新</button>
@@ -184,6 +183,11 @@
 </details>
 <details>
 <summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.251 测试版</h3></div>
+<p>现在可以直接从 GitHub 获取正式版。开启自动更新后，破镜每天检查一次，在后台下载并验证更新包，重启后生效。</p>
+<p>恢复双栏设置页，雨课堂连接和关于破镜回到右侧。切换模型接口时，原密钥只在请求地址不变时保留。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.250</h3></div>
 <p>更换接口地址后，测试和保存都不会沿用原密钥。连接保存失败时继续使用原配置，切换账号时停止未完成的连接测试。</p>
@@ -295,7 +299,7 @@
 </div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.228</h3></div>
-<p>在「关于破镜」中检查更新，并管理自动提醒和私库授权。</p>
+<p>支持在「关于破镜」中检查更新和管理更新提醒。</p>
 <p>联网问答会筛选与问题相关的来源。改进高缩放下的文字、按钮和弹窗显示。</p>
 </div>
 <div class="release-entry">
@@ -328,24 +332,10 @@
 <form id="contribution-form" novalidate><textarea id="contribution-text" rows="3" maxlength="5000" placeholder="输入投稿内容" aria-label="投稿内容" required></textarea><button id="contribution-send" class="secondary">发送投稿</button>
 </form></div>
 </div></aside>
-<dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-help">
-<form class="dialog-body" id="update-form" autocomplete="off">
-<button id="update-close" class="close" type="button" aria-label="关闭授权设置">×</button>
-<h2 id="update-title">GitHub 私库授权</h2>
-<p id="update-help">在 <a href="https://github.com/settings/personal-access-tokens/new?name=BreakthroughTheMirrors+updates&amp;target_name=OxygenSama&amp;contents=read" target="_blank" rel="noopener noreferrer">GitHub 创建只读令牌</a>，仅选择 BreakthroughTheMirrors 仓库，权限设为 Contents 只读。</p>
-<label for="update-token">访问令牌</label>
-<input type="password" id="update-token" placeholder="github_pat_…" autocomplete="off" spellcheck="false" maxlength="512" aria-describedby="update-access-error">
-<p role="status" class="small" id="update-access-error" hidden></p>
-<div class="dialog-actions">
-<button type="button" class="secondary" id="update-forget" hidden>移除授权</button>
-<button type="button" class="secondary" id="update-cancel">取消</button>
-<button type="submit" class="primary" id="update-save">验证并保存</button>
-</div>
-</form></dialog>
 <dialog id="update-ready-dialog" aria-labelledby="update-ready-title" aria-describedby="update-ready-body">
 <div class="dialog-body">
 <h2 id="update-ready-title">已安装破镜 <span id="update-ready-version"></span></h2>
-<p id="update-ready-body">重启后即可使用新版本。</p>
+<p id="update-ready-body">现在重启即可使用新版本，也可以等下次打开时生效。</p>
 <div class="dialog-actions">
 <button type="button" class="secondary" id="update-later" autofocus>稍后</button>
 <button type="button" class="primary" id="update-restart">立即重启</button>

@@ -30,7 +30,7 @@ function fixture(...responses) {
     assert(responses.length, 'unexpected request');
     return responses.shift();
   };
-  return { calls, run: options => downloadUpdate({ ...source, fetcher, ...options }) };
+  return { calls, fetcher, run: options => downloadUpdate({ ...source, fetcher, ...options }) };
 }
 
 test('tag and version must be canonical and tied to the fixed project before any request', async () => {
@@ -45,11 +45,10 @@ test('tag and version must be canonical and tied to the fixed project before any
     RELEASES_URL + '/tag/v0.2.231', 'https://untrusted.invalid/' + tag, null]) {
     await assert.rejects(f.run({ url }), { code: 'response' });
   }
-  await assert.rejects(f.run({ token: 'a\nb' }), { code: 'access' });
   assert.equal(f.calls.length, 0);
 });
 
-test('private assets use only derived API endpoints and verify streamed bytes before reporting completion', async () => {
+test('assets use only anonymous derived API endpoints and verify streamed bytes before reporting completion', async () => {
   const stream = new ReadableStream({ start(controller) {
     controller.enqueue(body.subarray(0, 2));
     controller.enqueue(body.subarray(2));
@@ -63,7 +62,39 @@ test('private assets use only derived API endpoints and verify streamed bytes be
   assert.deepEqual(progress, [{ done: 2, total: 5 }, { done: 5, total: 5 }]);
   assert.deepEqual(f.calls.map(call => call.url), [api + '/tags/' + tag, api + '/assets/42']);
   assert.deepEqual(f.calls.map(call => call.headers.Accept), ['application/vnd.github+json', 'application/octet-stream']);
-  assert(f.calls.every(call => call.headers.Authorization === 'Bearer ' + token));
+  assert(f.calls.every(call => call.credentials === 'omit' && !JSON.stringify(call).includes(token)));
+});
+
+test('installation never reads legacy credentials or passes them to the download service', async () => {
+  const {createInstaller} = require('../lib/update-installer.cjs');
+  const f = fixture(detail(), redirect(cdn), new Response(body));
+  let staged = '';
+  const installer = createInstaller({
+    store: {
+      failed: () => '', ready: () => staged,
+      install(release, bytes, progress) {
+        assert.deepEqual(bytes, body);
+        progress();
+        staged = release;
+      },
+    },
+    get readToken() { throw Error('legacy credential reader accessed'); },
+    onChange() {},
+    download(options) {
+      assert(!Object.hasOwn(options, 'token'));
+      return downloadUpdate({
+        ...options, fetcher:f.fetcher, get token() { throw Error('legacy credential accessed'); },
+      });
+    },
+  });
+  await installer.prepare({available:source, signal:new AbortController().signal, enabled:true});
+  assert.deepEqual(f.calls.map(call => call.url), [api + '/tags/' + tag, api + '/assets/42', cdn]);
+  for (const call of f.calls) {
+    assert.equal(call.credentials, 'omit');
+    assert(!Object.keys(call.headers).some(key => /authorization|cookie/i.test(key)));
+  }
+  assert.equal(installer.state().phase, 'ready');
+  assert.equal(installer.canRestart(), true);
 });
 
 test('public bare tags work and other installers or versions never become update candidates', async () => {
@@ -90,9 +121,10 @@ test('each allowed asset redirect gets fresh anonymous headers', async () => {
     assert.equal(call.credentials, 'omit');
     assert.equal(call.referrerPolicy, 'no-referrer');
     assert.equal(call.cache, 'no-store');
-    assert.equal(call.headers.Authorization, index < 2 ? 'Bearer ' + token : undefined);
-    assert(!('Cookie' in call.headers));
-    if (index >= 2) assert(!JSON.stringify(call).includes(token));
+    const allowed = ['Accept', 'Accept-Encoding', 'User-Agent'];
+    if (index < 2) allowed.push('X-GitHub-Api-Version');
+    assert.deepEqual(Object.keys(call.headers).sort(), allowed);
+    assert(!JSON.stringify(call).includes(token));
   }
 });
 

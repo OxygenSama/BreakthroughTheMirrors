@@ -5,7 +5,9 @@ const {createLogger}=require('../lib/logger.cjs'),notice=require('../public/noti
 const {initialWindowBounds,fitWindowBounds}=require('./window-layout.cjs');
 const {createSettingsStore,desktopPreferences}=require('../lib/settings-store.cjs');
 const {canvasColor,createGlassController}=require('./glass.cjs');
-const installed=app.isPackaged&&app.getAppPath().endsWith('.asar');
+const packaged=app.isPackaged&&app.getAppPath().endsWith('.asar');
+// Running an extracted ZIP must not claim a previous installation's shortcuts.
+const installed=packaged&&!fs.existsSync(path.join(process.resourcesPath,'portable'));
 module.exports = function startDesktop({settingsDirectory, updateStore, boot}) {
 let local,window,tray,updates,glassController,official,log,settingsStore,rememberWindowSize,officialCookie="",quitting=false,homeworkPowerBlocker=null;
 function readSystemDark(){try{return /AppsUseLightTheme\s+REG_DWORD\s+0x0/.test(require('node:child_process').execFileSync('reg.exe',['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize','/v','AppsUseLightTheme'],{encoding:'utf8',windowsHide:true}));}catch{return nativeTheme.shouldUseDarkColors;}}
@@ -28,13 +30,14 @@ const quitGuard=require('./quit-guard.cjs').createQuitGuard({
 app.on('second-instance',(_event,args)=>{if(!args.includes('--autostart'))restoreWindow();});
 app.whenReady().then(async()=>{
  log=createLogger({rootDir:settingsDirectory,version:require('../package.json').version});
- log.write('app.start',{mode:'installed'});
+ log.write('app.start',{mode:installed?'installed':packaged?'portable':'source'});
  const storageRoots=[settingsDirectory,path.join(app.getPath('appData'),'pojing')];
  const legacyDesktopFiles=storageRoots.map(directory=>path.join(directory,'desktop-preferences.json'));
  settingsStore=createSettingsStore({directory:settingsDirectory,onError:error=>{log.error(error);window?.webContents.send('settings-save-error');},legacyDesktopFiles});
  require('../lib/credential-migration.cjs').migrateCredentials(settingsDirectory,storageRoots);
  let desktopPrefs=settingsStore.desktop;
- ipcMain.on('runtime-info',event=>{event.returnValue={updates:true,version:require('../package.json').version};});
+ const {version,releaseChannel}=require('../package.json');
+ ipcMain.on('runtime-info',event=>{event.returnValue={updates:true,version,preview:releaseChannel==='preview'};});
  ipcMain.on('initial-user-settings',event=>{event.returnValue=settingsStore.ui;});
  ipcMain.handle('save-user-settings',(_event,value)=>{
   if(value?.fullscreenGuideSeen===true&&!settingsStore.ui.fullscreenGuideSeen){
@@ -86,7 +89,7 @@ app.whenReady().then(async()=>{
   if(desktopPrefs.closeAction==='quit')app.quit();
   else sendToTray();
  });
- const vault=require('../lib/credential-store.cjs').createCredentialStore({helper:installed?path.join(process.resourcesPath,'app.asar.unpacked/electron/vault.exe'):path.join(require('../lib/runtime.cjs').base,'electron','vault.exe'),legacyProfiles:storageRoots,legacyDecrypt:buffer=>safeStorage.decryptString(buffer)});
+ const vault=require('../lib/credential-store.cjs').createCredentialStore({helper:packaged?path.join(process.resourcesPath,'app.asar.unpacked/electron/vault.exe'):path.join(require('../lib/runtime.cjs').base,'electron','vault.exe'),legacyProfiles:storageRoots,legacyDecrypt:buffer=>safeStorage.decryptString(buffer)});
  const chatClipboard=require('./chat-clipboard.cjs').createChatClipboard(require('electron'));
  ipcMain.handle('chat-copy-text',(_event,text)=>chatClipboard.copyText(text));
  ipcMain.handle('chat-copy-image',(_event,data)=>chatClipboard.copyImage(data));
@@ -151,7 +154,7 @@ app.whenReady().then(async()=>{
  const origin=await local.start();
  const startLink=path.join(app.getPath('appData'),'Microsoft/Windows/Start Menu/Programs/破镜/破镜.lnk');if(installed&&fs.existsSync(startLink))require('electron').shell.writeShortcutLink(startLink,'update',{target:process.execPath,cwd:path.dirname(process.execPath),description:'破镜',appUserModelId:'site.pojing.desktop'});
  const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
- const iconPath=installed
+ const iconPath=packaged
   ? path.join(process.resourcesPath,'app.asar.unpacked','electron','app.ico')
   : path.join(__dirname,'app.ico');
  const appIcon=nativeImage.createFromPath(iconPath);
@@ -162,7 +165,7 @@ app.whenReady().then(async()=>{
  {
   const {powerMonitor,shell}=require('electron');
   updates=require('./updates.cjs').bindUpdates({
-   ipcMain,powerMonitor,shell,window,origin,directory:app.getPath('userData'),vault,
+   ipcMain,powerMonitor,shell,window,origin,directory:app.getPath('userData'),
    currentVersion:require('../package.json').version,fetcher:desktopFetch,
    updateStore,restart:validate=>restart({validate,forUpdate:true}),
    onSaveError:()=>window?.webContents.send('settings-save-error'),

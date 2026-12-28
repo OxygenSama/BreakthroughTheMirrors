@@ -71,6 +71,21 @@ test('ignore prerelease suffixes even if incorrectly flagged as stable', async (
   assert.equal(stableNewer.version, '0.2.228');
 });
 
+test('a test build ignores newer prereleases until a higher stable version appears, without reading old credentials', async () => {
+  const preview = release('v0.2.253', { prerelease:true });
+  const sameVersion = release('v0.2.251');
+  const next = release('v0.2.252');
+  const f = sequence(page([preview]), page([sameVersion, preview]), page([preview, next]));
+  const options = {
+    currentVersion:'0.2.251', fetcher:f.fetcher,
+    get token() { throw Error('legacy credentials must not be read'); },
+  };
+  assert.equal(await checkRelease(options), null);
+  assert.equal(await checkRelease(options), null);
+  assert.equal((await checkRelease(options)).version, '0.2.252');
+  assert.equal(f.calls.length, 3);
+});
+
 test('pagination derives every URL from the fixed API and selection is independent of row order', async () => {
   const token = 'fixture-only-token';
   const link = { Link: '<https://untrusted.invalid/steal-token>; rel="next", <https://untrusted.invalid/last>; rel="last"' };
@@ -80,7 +95,14 @@ test('pagination derives every URL from the fixed API and selection is independe
     const f = sequence(page(first, link), page(second));
     const selected = await checkRelease({ currentVersion: '0.2.227', fetcher: f.fetcher, token });
     assert.deepEqual(f.calls.map(call => call.url), [api + '1', api + '2']);
-    assert(f.calls.every(({ options }) => options.headers.Authorization === 'Bearer ' + token));
+    assert.notEqual(f.calls[0].options.headers, f.calls[1].options.headers);
+    for (const {options} of f.calls) {
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.referrerPolicy, 'no-referrer');
+      assert.equal(options.cache, 'no-store');
+      assert.deepEqual(Object.keys(options.headers).sort(), ['Accept', 'User-Agent', 'X-GitHub-Api-Version']);
+      assert(!JSON.stringify(options).includes(token));
+    }
     return selected;
   };
   const forward = await query([releaseA], [releaseB]);
@@ -131,7 +153,6 @@ test('access and transient transport errors do not surface credentials or respon
   });
   const never = sequence();
   await assert.rejects(checkRelease({ currentVersion: '0.2.228-beta', fetcher: never.fetcher }), { code: 'invalid-version' });
-  await assert.rejects(checkRelease({ currentVersion: '0.2.228', fetcher: never.fetcher, token: 'bad\nheader' }), { code: 'access' });
   assert.equal(never.calls.length, 0);
 });
 
