@@ -1,21 +1,28 @@
-'use strict';
-const {app,BrowserWindow}=require('electron');
-const fs=require('node:fs');
-const path=require('node:path');
-const {createServer}=require('../../server.cjs');
+"use strict"
+const fs = require("node:fs")
+const path = require("node:path")
+const { app, BrowserWindow } = require("electron")
+const { createServer } = require("../../server.cjs")
 
-app.disableHardwareAcceleration();
-app.whenReady().then(async()=>{
- const local=createServer({port:0});
- const origin=await local.start();
- const win=new BrowserWindow({show:false,width:940,height:660,webPreferences:{backgroundThrottling:false}});
- const view=win.webContents;
- view.session.webRequest.onBeforeRequest((details,reply)=>{
-  const url=new URL(details.url);
-  reply({cancel:url.origin!==origin||url.pathname==='/api/ai/source-icon'});
- });
- await win.loadURL(origin);
- const result=await view.executeJavaScript(`(async()=>{
+app.disableHardwareAcceleration()
+app
+  .whenReady()
+  .then(async () => {
+    const local = createServer({ port: 0 })
+    const origin = await local.start()
+    const win = new BrowserWindow({
+      show: false,
+      width: 940,
+      height: 660,
+      webPreferences: { backgroundThrottling: false },
+    })
+    const view = win.webContents
+    view.session.webRequest.onBeforeRequest((details, reply) => {
+      const url = new URL(details.url)
+      reply({ cancel: url.origin !== origin || url.pathname === "/api/ai/source-icon" })
+    })
+    await win.loadURL(origin)
+    const result = await view.executeJavaScript(`(async()=>{
   document.querySelector('#notice-dialog').close();
   tab('ai-chat-page');
   const box=document.querySelector('#chat-messages'),pick=s=>box.querySelector(s);
@@ -68,10 +75,14 @@ app.whenReady().then(async()=>{
   chatState.active=null;
   renderChat();
   return {history,final,replaced,isolated,empty:!box.childElementCount};
- })()`);
- fs.writeFileSync(path.join(app.getPath('userData'),'chat-render.json'),JSON.stringify(result));
- win.destroy();
- local.server.closeAllConnections();
- local.server.close();
- app.exit(0);
-}).catch(error=>{console.error(error);app.exit(1);});
+ })()`)
+    fs.writeFileSync(path.join(app.getPath("userData"), "chat-render.json"), JSON.stringify(result))
+    win.destroy()
+    local.server.closeAllConnections()
+    local.server.close()
+    app.exit(0)
+  })
+  .catch((error) => {
+    console.error(error)
+    app.exit(1)
+  })
