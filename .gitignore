@@ -7,6 +7,11 @@
 !/docs/
 /docs/*
 !/docs/使用说明.md
+!/migration/
+/migration/*
+!/migration/README.md
+!/migration/assets/
+!/migration/plans/
 !/package.json
 !/package-lock.json
 !/eslint.config.ts
@@ -60,8 +65,11 @@
 !/docs/homework.png
 !/docs/ai-chat.png
 !/docs/wechat-tip.png
+!/migration/assets/*.png
 *.jpg
+!/migration/assets/*.jpg
 *.webp
+!/migration/assets/*.webp
 *.pdf
 *.docx
 *.pptx
