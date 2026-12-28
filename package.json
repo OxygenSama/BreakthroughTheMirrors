@@ -22,8 +22,8 @@
     "build:portable": "node scripts/build-portable.cjs",
     "build:installer": "node scripts/build-installer.cjs",
     "start:service": "node server.cjs",
-    "lint": "eslint .",
-    "fix": "eslint . --fix"
+    "lint": "eslint . --cache --concurrency auto",
+    "fix": "eslint . --fix --cache --concurrency auto"
   },
   "dependencies": {
     "dompurify": "3.5.2",
