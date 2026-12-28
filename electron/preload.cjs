@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('pojingDesktop',{
  runtimeInfo:ipcRenderer.sendSync('runtime-info'),
  updateStatus:()=>ipcRenderer.invoke('updates-status'),
  enableUpdates:enabled=>ipcRenderer.invoke('updates-enable',enabled),
+ enableAutoInstall:enabled=>ipcRenderer.invoke('updates-auto-install',enabled),
  checkUpdates:()=>ipcRenderer.invoke('updates-check'),
  installUpdate:()=>ipcRenderer.invoke('updates-install'),
  restartForUpdate:()=>ipcRenderer.invoke('updates-restart'),

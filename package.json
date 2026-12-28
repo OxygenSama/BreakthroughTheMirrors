@@ -1,6 +1,6 @@
 {
   "name": "breakthroughthemirrors",
-  "version": "0.2.251",
+  "version": "0.2.252",
   "releaseChannel": "preview",
   "private": true,
   "main": "electron/entry.cjs",

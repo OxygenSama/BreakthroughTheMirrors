@@ -28,14 +28,10 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory,
       return JSON.parse(fs.readFileSync(file, 'utf8'));
     },
     write(data) {
-      try {
-        fs.writeFileSync(file + '.tmp', JSON.stringify(data), 'utf8');
-        fs.renameSync(file + '.tmp', file);
-      } catch {
-        onSaveError();
-        throw Error('无法保存更新设置');
-      }
+      fs.writeFileSync(file + '.tmp', JSON.stringify(data), 'utf8');
+      fs.renameSync(file + '.tmp', file);
     },
+    onSaveError() { if (isLive()) onSaveError(); },
     check:options => checkRelease({...options, fetcher}),
     onChange: send,
   });
@@ -51,6 +47,7 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory,
   }
   handle('updates-status', () => snapshot(manager.state()));
   handle('updates-enable', enabled => snapshot(manager.setEnabled(enabled)));
+  handle('updates-auto-install', enabled => snapshot(manager.setAutoInstall(enabled)));
   handle('updates-check', async () => snapshot(await manager.checkNow()));
   handle('updates-install', async () => snapshot(installer ? await manager.installNow() : manager.state()));
   handle('updates-restart', async () => {

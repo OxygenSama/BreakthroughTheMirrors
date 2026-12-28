@@ -159,11 +159,15 @@
 <h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span class="version-label"><span id="about-version">0.2.251</span><span id="about-preview" hidden>测试版</span></span></div>
+<h2>关于破镜</h2><span class="version-label"><span id="about-version">0.2.252</span><span id="about-preview" hidden>测试版</span></span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
 <input type="checkbox" role="switch" id="automatic-updates" aria-labelledby="automatic-updates-label">
+</div>
+<div class="setting-row" id="auto-install-row" hidden>
+<span id="auto-install-updates-label">自动更新</span>
+<input type="checkbox" role="switch" id="auto-install-updates" aria-labelledby="auto-install-updates-label">
 </div>
 <div class="update-info">
 <div class="update-copy">
@@ -184,8 +188,9 @@
 <details>
 <summary>更新历史</summary>
 <div class="release-entry">
-<div class="release-heading"><h3>0.2.251 测试版</h3></div>
-<p>现在可以直接从 GitHub 获取正式版。开启自动更新后，破镜每天检查一次，在后台下载并验证更新包，重启后生效。</p>
+<div class="release-heading"><h3>0.2.252 测试版</h3></div>
+<p>自动检查和自动更新可以分别设置。只开启检查时，发现新版会先询问是否安装。关闭检查后，仍可在「关于破镜」手动更新。</p>
+<p>默认每天检查一次 GitHub 正式版。开启自动更新后，破镜会在后台下载并校验更新包，重启后生效。</p>
 <p>恢复双栏设置页，雨课堂连接和关于破镜回到右侧。切换模型接口时，原密钥只在请求地址不变时保留。</p>
 </div>
 <div class="release-entry">
@@ -332,10 +337,27 @@
 <form id="contribution-form" novalidate><textarea id="contribution-text" rows="3" maxlength="5000" placeholder="输入投稿内容" aria-label="投稿内容" required></textarea><button id="contribution-send" class="secondary">发送投稿</button>
 </form></div>
 </div></aside>
-<dialog id="update-ready-dialog" aria-labelledby="update-ready-title" aria-describedby="update-ready-body">
+<dialog id="update-offer-dialog" class="update-prompt" aria-labelledby="update-offer-title" aria-describedby="update-offer-body">
 <div class="dialog-body">
+<div class="update-prompt-heading">
+<svg viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg>
+<h2 id="update-offer-title">发现新版本 <span id="update-offer-version"></span></h2>
+</div>
+<p id="update-offer-body">安装完成后，重启破镜即可使用新版本。</p>
+<label class="update-prompt-check"><input type="checkbox" id="update-offer-check">自动检查更新</label>
+<div class="dialog-actions">
+<button type="button" class="secondary" id="update-offer-later" autofocus>稍后</button>
+<button type="button" class="primary" id="update-offer-install">安装更新</button>
+</div>
+</div></dialog>
+<dialog id="update-ready-dialog" class="update-prompt" aria-labelledby="update-ready-title" aria-describedby="update-ready-body">
+<div class="dialog-body">
+<div class="update-prompt-heading">
+<svg viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg>
 <h2 id="update-ready-title">已安装破镜 <span id="update-ready-version"></span></h2>
+</div>
 <p id="update-ready-body">现在重启即可使用新版本，也可以等下次打开时生效。</p>
+<label class="update-prompt-check"><input type="checkbox" id="update-ready-check">自动检查更新</label>
 <div class="dialog-actions">
 <button type="button" class="secondary" id="update-later" autofocus>稍后</button>
 <button type="button" class="primary" id="update-restart">立即重启</button>

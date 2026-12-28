@@ -39,7 +39,8 @@ async function fixture(initial=snapshot('idle'),overrides={}){
   installUpdate:async()=>{calls.push('install');return snapshot('ready');},
   restartForUpdate:async()=>{calls.push('restart');return {error:''};},
   openRelease:async()=>{calls.push('release');},
-  enableUpdates:async enabled=>({...initial,enabled}),...overrides,
+  enableUpdates:async enabled=>({...initial,enabled}),
+  enableAutoInstall:async autoInstall=>({...initial,autoInstall}),...overrides,
  };
  const context={document,
   pojingMotion:{attachOutsideDismiss:(element,fn)=>{element.outside=fn;}},
@@ -69,7 +70,8 @@ test('ready prompt names its installed version, defaults focus to Later and high
 
 test('phase labels and progress outrank a concurrent check and suppress premature announcements',async()=>{
  const f=await fixture();
- assert.equal(f.get('automatic-updates-label').textContent,'自动更新');
+ assert.equal(f.get('auto-install-row').hidden,false);
+ assert.equal(f.get('auto-install-updates').checked,true);
  const progress=f.get('update-progress');
  for(const [phase,label] of [['downloading',/正在下载.*25%/],['verifying',/正在验证/],['installing',/正在安装/]]){
   const state=snapshot(phase,{checking:true});
@@ -87,7 +89,7 @@ test('phase labels and progress outrank a concurrent check and suppress prematur
 
 test('the check-only bridge links to public releases and shows a retry time on failure',async()=>{
  const f=await fixture(snapshot('idle',{installation:null}),{installUpdate:undefined,restartForUpdate:undefined});
- assert.equal(f.get('automatic-updates-label').textContent,'自动检查更新');
+ assert.equal(f.get('auto-install-row').hidden,true);
  assert.equal(f.get('view-release').hidden,false);
  await f.get('view-release').onclick();
  assert.deepEqual(f.calls,['release']);
@@ -255,4 +257,159 @@ test('an install failure explains storage or download limits without reporting a
  assert.doesNotMatch(f.messages.at(-1),/授权/);
  f.change(snapshot('failed',{installation:{phase:'failed',version,error:'rate-limit'},retryAt:Date.now()+60000}));
  assert.match(f.get('update-time').textContent,/后重试/);
+});
+
+async function setSwitch(f,id,value){
+ const input=f.get(id);
+ assert(!input.disabled,id+' should be interactive');
+ input.checked=value;
+ await input.onchange();
+}
+test('turning checks off keeps manual checks live, and restores either automatic installation preference',async()=>{
+ for(const remembered of [false,true]){
+  const f=await fixture(snapshot('idle',{autoInstall:remembered,available:null}));
+  const auto=f.get('auto-install-updates');
+  assert(!auto.disabled);
+  assert.equal(auto.checked,remembered);
+  await setSwitch(f,'automatic-updates',false);
+  assert(auto.disabled&&!auto.checked);
+  assert(!f.get('check-updates').disabled);
+  assert(!f.get('update-ready-check').checked&&!f.get('update-offer-check').checked);
+  await setSwitch(f,'automatic-updates',true);
+  assert(!auto.disabled);
+  assert.equal(auto.checked,remembered);
+  await setSwitch(f,'auto-install-updates',!remembered);
+  assert.equal(auto.checked,!remembered);
+  assert(f.get('automatic-updates').checked);
+  assert.deepEqual(f.messages,[]);
+ }
+});
+
+test('Acrylic prompts share the actual preference and only notify after Later, Escape or outside dismissal',async()=>{
+ for(const mode of ['offer','ready']){
+  for(const exit of ['later','escape','outside']){
+   const initial=snapshot(mode==='ready'?'ready':'idle',{autoInstall:mode==='ready'});
+   const f=await fixture(initial);
+   const dialog=f.get('update-'+mode+'-dialog');
+   const id='update-'+mode+'-check';
+   const markup=html.match(new RegExp('<dialog id="update-'+mode+'-dialog"[^]*?</dialog>'))[0];
+   assert.match(markup,/class="update-prompt"/);
+   assert(markup.includes('id="'+id+'">自动检查更新'));
+   if(mode==='offer')f.change(initial,true);
+   f.tick();
+   assert(dialog.open&&f.get(id).checked);
+   await setSwitch(f,id,false);
+   assert(dialog.open);
+   assert(f.get('auto-install-updates').disabled&&!f.get('automatic-updates').checked);
+   assert.deepEqual(f.messages,[]);
+   if(exit==='later')f.get(mode==='ready'?'update-later':'update-offer-later').onclick();
+   else if(exit==='outside')dialog.outside();
+   else dialog.dispatchEvent(new Event('cancel',{cancelable:true}));
+   assert(!dialog.open);
+   assert.deepEqual(f.messages,['已关闭自动检查更新，可在设置里手动更新']);
+   f.tick();
+   assert(!dialog.open);
+   assert(!f.calls.includes('install')&&!f.calls.includes('restart'));
+  }
+ }
+});
+
+test('an option change reversed before closing or rejected by storage does not announce disabled checks',async()=>{
+ for(const failed of [true,false]){
+  const f=await fixture(snapshot('ready'),failed?{enableUpdates:async()=>{throw Error('storage');}}:{});
+  f.tick();
+  await setSwitch(f,'update-ready-check',false);
+  if(!failed)await setSwitch(f,'update-ready-check',true);
+  assert(f.get('update-ready-check').checked);
+  assert(f.get('automatic-updates').checked);
+  f.ready.outside();
+  assert.deepEqual(f.messages,failed?['无法保存更新设置']:[]);
+ }
+});
+
+test('closing while a preference is being stored waits for the result and notifies exactly once',async()=>{
+ const pending=Promise.withResolvers();
+ const f=await fixture(snapshot('ready'),{enableUpdates:()=>pending.promise});
+ f.tick();
+ const saving=setSwitch(f,'update-ready-check',false);
+ f.ready.outside();
+ assert(f.ready.open);
+ f.ready.dispatchEvent(new Event('cancel',{cancelable:true}));
+ assert.deepEqual(f.messages,[]);
+ const next=snapshot('ready',{enabled:false});
+ f.change(next);
+ pending.resolve(next);
+ await saving;
+ assert(!f.ready.open);
+ assert.equal(f.messages.length,1);
+ assert(!f.get('automatic-updates').checked);
+});
+
+test('discovery without installation queues one offer and explicit install can still lead to a restart prompt',async()=>{
+ const initial=snapshot('idle',{autoInstall:false});
+ const f=await fixture(initial);
+ f.tick();
+ assert.equal(f.calls.length,0);
+ f.flags.busy=true;
+ f.change(initial,true);f.tick();
+ assert(!f.get('update-offer-dialog').open);
+ f.flags.busy=false;f.tick();
+ assert(f.get('update-offer-dialog').open);
+ await f.get('update-offer-install').onclick();
+ assert(!f.get('update-offer-dialog').open);
+ f.tick();
+ assert(f.ready.open);
+ assert.deepEqual(f.calls,['#update-offer-dialog','install','#update-ready-dialog']);
+});
+
+test('a manual check with automatic checks off can offer installation without silently enabling checks',async()=>{
+ const initial=snapshot('idle',{enabled:false,autoInstall:true});
+ const f=await fixture(initial);
+ await f.get('check-updates').onclick();
+ f.tick();
+ assert(f.get('update-offer-dialog').open);
+ assert(!f.get('update-offer-check').checked);
+ f.get('update-offer-later').onclick();
+ assert(!f.get('automatic-updates').checked);
+ assert(!f.get('update-action').hidden);
+ assert.deepEqual(f.messages,[]);
+});
+test('a task cannot lose a pending opt-out notification or reopen a dismissed offer',async()=>{
+ const original=snapshot('idle',{autoInstall:false});
+ const pending=Promise.withResolvers();
+ const f=await fixture(original,{enableUpdates:()=>pending.promise});
+ f.change(original,true);
+ f.tick();
+ const dialog=f.get('update-offer-dialog');
+ assert(dialog.open);
+ const saving=setSwitch(f,'update-offer-check',false);
+ f.flags.busy=true;
+ f.tick();
+ pending.resolve({...original,enabled:false});
+ await saving;
+ f.tick();
+ assert(!dialog.open);
+ assert.deepEqual(f.messages,['已关闭自动检查更新，可在设置里手动更新']);
+ f.flags.busy=false;
+ f.tick();
+ assert(!dialog.open);
+ assert.equal(f.timers.size,0);
+});
+test('a successful restart after disabling automatic checks dismisses the dialog and alerts once',async()=>{
+ const f=await fixture(snapshot('ready'));
+ f.tick();
+ await setSwitch(f,'update-ready-check',false);
+ await f.get('update-restart').onclick();
+ assert(!f.ready.open);
+ assert.deepEqual(f.messages,['已关闭自动检查更新，可在设置里手动更新']);
+ assert.equal(f.calls.at(-1),'restart');
+});
+test('a new version appearing during install needs a fresh offer',async()=>{
+ const next=snapshot('idle',{available:{version:'0.2.231'}});
+ const f=await fixture(snapshot('idle'),{installUpdate:async()=>next});
+ await f.get('update-action').onclick();
+ f.tick();
+ assert(f.get('update-offer-dialog').open);
+ assert.equal(f.get('update-offer-version').textContent,next.available.version);
+ assert.deepEqual(f.calls,['#update-offer-dialog']);
 });

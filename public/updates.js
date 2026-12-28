@@ -53,63 +53,107 @@
  function bind({desktop,toast,showAnimated,dismissAnimated,canPromptUpdate=()=>true,hasUnsavedConnection=()=>false}){
   const $=id=>document.getElementById(id);
   const toggle=$('automatic-updates'),check=$('check-updates'),release=$('view-release');
-  const action=$('update-action'),progress=$('update-progress'),ready=$('update-ready-dialog');
+  const automatic=$('auto-install-updates'),autoRow=$('auto-install-row');
+  const action=$('update-action'),progress=$('update-progress');
+  const ready=$('update-ready-dialog'),offer=$('update-offer-dialog');
   const later=$('update-later'),restart=$('update-restart');
-  let state,manual=false,generation=0;
-  let restarting=false,promptTimer,rollbackShown=false;
-  const deferred=new Set();
+  const offerLater=$('update-offer-later'),install=$('update-offer-install');
+  const prompts=[ready,offer];
+  const part=(dialog,name)=>$(dialog.id.replace(/dialog$/,name));
+  let state,manual=false,generation=0,saving=false,queuedDismiss;
+  let restarting=false,promptTimer,rollbackShown=false,warned=false;
+  let offered='',deferred='',notifyAfterClose=null;
   const supported=()=>!!state.installation&&typeof desktop.installUpdate==='function'&&typeof desktop.restartForUpdate==='function';
   const readyVersion=()=>supported()&&state.installation.phase==='ready'?state.installation.version:'';
-  let warned=false;
+  const isInstallable=()=>supported()&&state.installation.phase==='idle';
   function describeRestart(){
    warned=hasUnsavedConnection();
    $('update-ready-body').textContent=warned?'API 设置尚未保存，重启后将丢失这些更改。':'现在重启即可使用新版本，也可以等下次打开时生效。';
    restart.textContent=warned?'仍然重启':'立即重启';
   }
-
-  function dismissReady(){
-   if(restarting)return;
-   deferred.add($('update-ready-version').textContent);
+  function dismiss(dialog){
+   if(restarting||!dialog.open)return;
+   if(saving){queuedDismiss=dialog;return;}
+   const version=part(dialog,'version').textContent;
+   if(dialog===ready)deferred=version;
+   else if(offered===version)offered='';
    clearTimeout(promptTimer);
    promptTimer=null;
-   dismissAnimated('#update-ready-dialog');
+   return dismissAnimated('#'+dialog.id);
   }
-  // A ready snapshot may arrive during onboarding, while editing, or while the
-  // window is in the tray. Recheck only while a prompt is pending or visible.
+  for(const dialog of prompts){
+   dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss(dialog);});
+   dialog.addEventListener('close',()=>{
+    if(notifyAfterClose!==dialog)return;
+    notifyAfterClose=null;
+    if(!state.enabled)toast('已关闭自动检查更新，可在设置里手动更新');
+   });
+   root.pojingMotion.attachOutsideDismiss(dialog,()=>dismiss(dialog));
+   part(dialog,'check').onchange=()=>savePreference(part(dialog,'check'),dialog);
+  }
+  later.onclick=()=>dismiss(ready);
+  offerLater.onclick=()=>dismiss(offer);
+  install.onclick=async()=>{
+   if(saving||manual||!offer.open||state.checking||!isInstallable()||
+      part(offer,'version').textContent!==state.available?.version)return;
+   const selected=state.available.version;
+   const dismissed=await dismiss(offer);
+   if(dismissed===false||selected!==state.available?.version)return;
+   if(!canPromptUpdate()){toast('当前任务尚未结束，可稍后在设置里手动更新');return;}
+   if(isInstallable()&&state.available)await run(true);
+  };
+
+  // Only a fresh announcement or a user-initiated search should open an offer.
+  // A staged version gets a separate restart prompt, even after a manual install.
+  function pendingDialog(){
+   const version=readyVersion();
+   if(version)return version===deferred?null:ready;
+   return offered&&offered===state.available?.version&&isInstallable()&&!state.error&&!state.checking?offer:null;
+  }
   function checkPrompt(){
    promptTimer=null;
-   const version=readyVersion();
-   if(restarting||!version||deferred.has(version))return;
-   const busy=!canPromptUpdate()||document.querySelector('dialog[open]:not(#update-ready-dialog)');
-   if(ready.open){
-    if(busy||$('update-ready-version').textContent!==version)dismissAnimated('#update-ready-dialog');
-    else if(warned!==hasUnsavedConnection())describeRestart();
-   }else if(!busy&&!document.hidden&&document.hasFocus()&&
+   const dialog=pendingDialog();
+   if(restarting||!dialog)return;
+   const version=dialog===ready?readyVersion():offered;
+   const busy=!canPromptUpdate()||document.querySelector('dialog[open]:not(#'+dialog.id+')');
+   if(dialog.open){
+    if(busy&&notifyAfterClose===dialog){dismiss(dialog);return;}
+    if(!saving&&(busy||part(dialog,'version').textContent!==version))dismissAnimated('#'+dialog.id);
+    else if(dialog===ready&&warned!==hasUnsavedConnection())describeRestart();
+   }else if(!busy&&!manual&&!saving&&!document.hidden&&document.hasFocus()&&
      !document.querySelector('[popover]:popover-open:not(#toast-stack)')&&
      !document.activeElement?.matches('textarea,input:not([type=checkbox]),select,[contenteditable=true]')){
-    $('update-ready-version').textContent=version;
-    describeRestart();
-    showAnimated('#update-ready-dialog');
+    part(dialog,'version').textContent=version;
+    if(dialog===ready)describeRestart();
+    showAnimated('#'+dialog.id);
    }
    promptTimer=setTimeout(checkPrompt,1500);
   }
   function syncPrompt(){
-   const version=readyVersion();
-   if(version&&!deferred.has(version)){
+   const dialog=pendingDialog();
+   for(const other of prompts)if(other.open&&other!==dialog)dismissAnimated('#'+other.id);
+   if(dialog){
     if(!promptTimer&&!restarting)promptTimer=setTimeout(checkPrompt,500);
    }else{
     clearTimeout(promptTimer);
     promptTimer=null;
-    if(ready.open)dismissAnimated('#update-ready-dialog');
    }
   }
-  later.onclick=dismissReady;
-  ready.addEventListener('cancel',event=>{event.preventDefault();dismissReady();});
-  root.pojingMotion.attachOutsideDismiss(ready,dismissReady);
-
+  function syncPreferences(){
+   toggle.checked=state.enabled;
+   toggle.disabled=saving||restarting;
+   autoRow.hidden=!supported();
+   automatic.checked=state.enabled&&state.autoInstall!==false;
+   automatic.disabled=!supported()||!state.enabled||saving||restarting;
+   for(const dialog of prompts){
+    const input=part(dialog,'check');
+    input.checked=state.enabled;
+    input.disabled=toggle.disabled;
+   }
+  }
   function syncControls(){
    const phase=state.installation?.phase,working=installing(phase);
-   const busy=state.checking||working||manual||restarting;
+   const busy=state.checking||working||manual||restarting||saving;
    check.disabled=action.disabled=busy;
    check.textContent=state.checking&&!working?'检查中…':'检查更新';
    let label='';
@@ -123,7 +167,9 @@
    release.hidden=!!label||working||state.checking||(!state.available&&!state.error&&phase!=='manual');
    release.textContent=state.available||phase==='manual'?'查看新版':'查看发布页';
    release.className=state.available||phase==='manual'?'primary':'secondary';
-   restart.disabled=later.disabled=restarting;
+   restart.disabled=offerLater.disabled=later.disabled=restarting||saving;
+   install.disabled=busy;
+   syncPreferences();
   }
 
   function render(next,notify=false){
@@ -131,8 +177,8 @@
    const {status,detail}=describe(state);
    const phase=state.installation?.phase;
    $('updates').hidden=false;
-   $('automatic-updates-label').textContent=supported()?'自动更新':'自动检查更新';
-   toggle.checked=state.enabled;
+   if(!isInstallable()||offered!==state.available?.version||(!state.enabled&&!offer.open))offered='';
+   if(notify&&!manual&&state.enabled&&isInstallable()&&state.available)offered=state.available.version;
    $('update-status').textContent=status;
    $('update-time').textContent=detail;
    $('update-time').hidden=!detail;
@@ -156,39 +202,59 @@
    catch{toast('无法读取更新设置');}
   }
   refresh();
-  toggle.onchange=async()=>{
-   toggle.disabled=true;
-   const initial=generation;
-   try{const next=await desktop.enableUpdates(toggle.checked);if(initial===generation)render(next);}
-   catch{toggle.checked=state.enabled;toast('无法保存更新设置');}
-   finally{toggle.disabled=false;}
-  };
+  async function savePreference(input,dialog){
+   if(saving||restarting||!state)return;
+   const value=input.checked,initial=generation;
+   const auto=input===automatic;
+   if(auto&&!state.enabled){syncPreferences();return;}
+   saving=true;
+   toggle.disabled=automatic.disabled=check.disabled=action.disabled=true;
+   for(const prompt of prompts)part(prompt,'check').disabled=true;
+   install.disabled=restart.disabled=true;
+   try{
+    const next=await (auto?desktop.enableAutoInstall(value):desktop.enableUpdates(value));
+    if(initial===generation)render(next);
+    if(dialog&&state.enabled===value)notifyAfterClose=value?null:dialog;
+   }catch{toast('无法保存更新设置');}
+   finally{
+    saving=false;
+    syncControls();
+    if(queuedDismiss){const target=queuedDismiss;queuedDismiss=null;dismiss(target);}
+   }
+  }
+  toggle.onchange=()=>savePreference(toggle);
+  automatic.onchange=()=>savePreference(automatic);
   async function run(install){
-   if(manual||state.checking||installing(state.installation?.phase)||restarting)return;
+   if(saving||manual||state.checking||installing(state.installation?.phase)||restarting)return;
    manual=true;
    syncControls();
-   const initial=generation;
+   const initial=generation,selected=state.available?.version;
    try{
     const result=await (install?desktop.installUpdate():desktop.checkUpdates());
     if(initial===generation)render(result);
     const phase=state.installation?.phase;
-    if(phase==='failed')toast(describe(state).detail);
+    if(!state.error&&isInstallable()&&state.available&&(!install||selected!==state.available.version)){
+     offered=state.available.version;
+     syncPrompt();
+    }else if(phase==='failed')toast(describe(state).detail);
     else if(phase!=='ready'&&!installing(phase))toast(state.error?errorText(state.error):describe(state).status);
    }catch{toast(install?'暂时无法安装更新':'暂时无法检查更新');}
    finally{manual=false;syncControls();}
   }
   async function restartNow(){
-   if(restarting||!readyVersion())return;
+   if(saving||restarting||!readyVersion())return;
    if(canPromptUpdate()&&hasUnsavedConnection()&&(!ready.open||!warned)){
-    deferred.delete(readyVersion());
+    deferred='';
     $('update-ready-version').textContent=readyVersion();
     describeRestart();
     if(!ready.open)showAnimated('#update-ready-dialog');
     syncPrompt();
     return;
    }
+   const closing=ready.open&&notifyAfterClose===ready?dismiss(ready):null;
    restarting=true;
    syncControls();
+   if(closing)await closing;
    let reason;
    try{
     reason=canPromptUpdate()?(await desktop.restartForUpdate()).error:'busy';
@@ -196,7 +262,7 @@
    }catch{reason='failed';}
    restarting=false;
    syncControls();
-   if(ready.open)dismissReady();
+   if(ready.open)dismiss(ready);
    if(reason==='unavailable')refresh();
    toast(reason==='busy'?'当前任务尚未结束，请稍后重启':reason==='unavailable'?'更新尚未就绪，请重新检查':'无法重启，请稍后重试');
   }

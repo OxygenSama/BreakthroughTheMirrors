@@ -84,16 +84,20 @@ test('window identity, top frame, and exact origin gate the updater even for rea
 test('the public updater exposes no credential IPC and a missing release feed can be opened as a fallback',async t=>{
  const {call,opened,handlers}=setup(t,async()=>new Response(null,{status:404}));
  assert.deepEqual([...handlers.keys()].sort(),[
-  'updates-check','updates-enable','updates-install','updates-open','updates-restart','updates-status'
+  'updates-auto-install','updates-check','updates-enable','updates-install','updates-open','updates-restart','updates-status'
  ]);
  const bridge={};
  const source=fs.readFileSync(path.join(__dirname,'../electron/preload.cjs'),'utf8');
  require('node:vm').runInNewContext(source,{require:name=>{
   assert.equal(name,'electron');
-  return {contextBridge:{exposeInMainWorld:(_,value)=>Object.assign(bridge,value)},ipcRenderer:{sendSync:()=>null}};
+  return {contextBridge:{exposeInMainWorld:(_,value)=>Object.assign(bridge,value)},
+   ipcRenderer:{sendSync:()=>null,invoke:(name,arg)=>call(name.slice('updates-'.length),arg)}};
  }});
  assert.equal('setUpdateAccess' in bridge,false);
  assert.equal(typeof bridge.checkUpdates,'function');
+ assert.equal(bridge.enableAutoInstall(false).autoInstall,false);
+ assert.equal(bridge.enableUpdates(false).enabled,false);
+ assert.equal(bridge.enableUpdates(true).autoInstall,false);
  const denied=await call('check');
  assert.equal(denied.error,'access');
  assert.equal('hasToken' in denied,false);
@@ -169,16 +173,54 @@ test('manual check with automatic updates off waits for installation intent',asy
  assert.equal(applied.nextCheckAt,0);
 });
 
-test('disable mid-download cancels and a late completion cannot install',async t=>{
+test('check-only mode announces a release once, without downloading until an explicit install',async t=>{
+ const api=installation();
+ const {call,events,directory}=setup(t,stable,api);
+ assert.equal(call('auto-install','false').autoInstall,true);
+ assert.equal(call('auto-install',false).enabled,true);
+ const state=await call('check');
+ assert.equal(state.autoInstall,false);
+ assert.equal(state.available.version,'1.1.0');
+ assert.equal(state.installation.phase,'idle');
+ assert.equal(api.updateStore.ready(),'');
+ assert(state.nextCheckAt>Date.now()+23*60*60000);
+ await call('check');
+ assert.equal(events.filter(e=>e[2]).length,1);
+ call('enable',false);
+ assert.equal(call('auto-install',true).autoInstall,false);
+ const preferences=JSON.parse(fs.readFileSync(path.join(directory,'updates.json'),'utf8'));
+ assert.equal(preferences.enabled,false);
+ assert.equal(preferences.autoInstall,false);
+ assert.equal(call('enable',true).autoInstall,false);
+ assert.equal((await call('install')).installation.phase,'ready');
+ assert.equal(call('enable',false).installation.phase,'ready');
+ assert.equal(api.updateStore.ready(),'1.1.0');
+});
+
+test('a rejected preference write returns a single safe error and preserves both switches',t=>{
+ let alerts=0;
+ const {call,directory}=setup(t,stable,{onSaveError:()=>alerts++});
+ const before=call('status');
+ fs.mkdirSync(path.join(directory,'updates.json.tmp'));
+ assert.throws(()=>call('auto-install',false),/^Error: 无法保存更新设置$/);
+ assert.throws(()=>call('enable',false),/^Error: 无法保存更新设置$/);
+ assert.equal(alerts,0);
+ assert.deepEqual(call('status'),before);
+});
+
+for(const setting of ['enable','auto-install'])test('disable '+setting+' mid-download cancels and a late completion cannot install',async t=>{
  const started=Promise.withResolvers(),late=Promise.withResolvers();
  const api=installation({download:async({signal})=>{started.resolve(signal);return late.promise;}});
  const {call}=setup(t,stable,api);
  const checking=call('check');
  const signal=await started.promise;
  assert.equal(call('status').installation.phase,'downloading');
- const stopped=call('enable',false);
+ const stopped=call(setting,false);
  assert(signal.aborted);
  assert(!stopped.checking);
+ assert.equal(stopped.enabled,setting==='auto-install');
+ assert.equal(stopped.autoInstall,setting==='enable');
+ assert.equal(stopped.nextCheckAt>0,setting==='auto-install');
  assert.equal(stopped.available.version,'1.1.0');
  assert.match(describe(stopped).status,/发现新版/);
  late.resolve(Buffer.from('package'));

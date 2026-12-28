@@ -65,7 +65,7 @@ test('first check runs shortly after start and the next check follows a successf
   const f = fixture(t, { check: (_input, count) => count === 1 ? deferred.promise : null });
   const manager = f.create();
   assert.deepEqual(manager.state(), {
-    enabled: true, checking: false, lastCheckedAt: 0, lastAttemptAt: 0,
+    enabled: true, autoInstall: true, checking: false, lastCheckedAt: 0, lastAttemptAt: 0,
     nextCheckAt: 0, retryAt: 0, error: '', available: null,
   });
   manager.start();
@@ -243,6 +243,151 @@ test('intentional disable during preparation remains disabled without recording 
   assert.equal(next.state().error, '');
   assert.equal(next.state().enabled, false);
   assert.equal(next.state().available.version, '0.2.229');
+});
+
+test('checking remembers both automatic installation preferences across disable and relaunch', async t => {
+  for (const autoInstall of [true, false]) {
+    const modes = [];
+    const f = fixture(t, {initial:{enabled:false}, check:() => release('0.2.229'),
+      prepare: options => modes.push([options.enabled, options.explicit])});
+    const first = f.create();
+    first.start();
+    assert.equal(first.state().autoInstall, true);
+    first.setEnabled(true);
+    first.setAutoInstall(autoInstall);
+    first.setEnabled(false);
+    first.setAutoInstall(!autoInstall);
+    assert.equal(f.stored.autoInstall, autoInstall);
+    assert.equal(f.timers.size, 0);
+    first.stop();
+    const next = f.create();
+    next.start();
+    assert.equal(next.state().autoInstall, autoInstall);
+    assert.equal(next.state().enabled, false);
+    await next.checkNow();
+    await next.installNow();
+    assert.deepEqual(modes, [[false, false], [false, true]]);
+    assert.equal(f.timers.size, 0);
+    assert.equal(next.setEnabled(true).autoInstall, autoInstall);
+    await f.advance(DAY);
+    assert.deepEqual(modes[2], [autoInstall, false]);
+    assert.equal(next.state().nextCheckAt, f.now + DAY);
+  }
+});
+
+test('turning off installation during metadata lookup keeps the check and notification', async t => {
+  const lookup = Promise.withResolvers(), modes = [];
+  const f = fixture(t, {check:() => lookup.promise, prepare:options => modes.push(options.enabled)});
+  const manager = f.create();
+  manager.start();
+  await f.advance(1000);
+  assert.equal(manager.setAutoInstall(false).checking, true);
+  assert.equal(f.calls[0].signal.aborted, false);
+  lookup.resolve(release('0.2.229'));
+  await flush();
+  assert.deepEqual(modes, [false]);
+  assert.equal(f.events.filter(event => event.notify).length, 1);
+  assert.equal(manager.state().nextCheckAt, f.now + DAY);
+  manager.setAutoInstall(true);
+  await f.advance(DAY);
+  assert.deepEqual(modes, [false, true]);
+  assert.equal(f.events.filter(event => event.notify).length, 1);
+});
+
+test('cancelling an automatic download completes the metadata check exactly once', async t => {
+  const late = Promise.withResolvers();
+  const f = fixture(t, {check:() => release('0.2.229'), prepare:() => late.promise});
+  const manager = f.create();
+  manager.start();
+  await f.advance(1000);
+  const stopped = manager.setAutoInstall(false);
+  assert.equal(stopped.checking, false);
+  assert.equal(stopped.enabled, true);
+  assert.equal(f.calls[0].signal.aborted, true);
+  assert.equal(f.stored.inProgress, false);
+  assert.equal(stopped.nextCheckAt, f.now + DAY);
+  assert.equal(stopped.available.version, '0.2.229');
+  assert.equal(f.events.filter(event => event.notify).length, 1);
+  late.reject(Error('cancelled'));
+  await f.advance(0);
+  assert.deepEqual(manager.state(), stopped);
+  assert.equal(f.calls.length, 1);
+  manager.stop();
+  const next = f.create();
+  next.start();
+  assert.deepEqual(next.state(), stopped);
+});
+
+test('preferences cannot cancel an explicit download or leak a failed save', async t => {
+  const done = Promise.withResolvers();
+  const f = fixture(t, {check:() => release('0.2.229'), prepare:() => done.promise});
+  const manager = f.create();
+  manager.start();
+  const install = manager.installNow();
+  await flush();
+  manager.setAutoInstall(false);
+  manager.setEnabled(false);
+  assert.equal(f.stored.inProgress, true);
+  assert.equal(f.calls[0].signal.aborted, false);
+  done.resolve();
+  assert.equal((await install).checking, false);
+  assert.equal(f.stored.inProgress, false);
+  assert.equal(f.timers.size, 0);
+  f.writeError = Error('sensitive details');
+  assert.throws(() => manager.setEnabled(true), /^Error: 无法保存更新设置$/);
+  assert.equal(manager.state().enabled, false);
+  assert.equal(f.timers.size, 0);
+});
+
+test('failed preference writes leave a running background operation and its settings intact', async t => {
+  const done = Promise.withResolvers();
+  const f = fixture(t, {check:() => release('0.2.229'), prepare:() => done.promise});
+  const manager = f.create();
+  manager.start();
+  await f.advance(1000);
+  const before = manager.state(), count = f.events.length;
+  f.writeError = Error('failure');
+  assert.throws(() => manager.setAutoInstall(false), /无法保存更新设置/);
+  assert.throws(() => manager.setEnabled(false), /无法保存更新设置/);
+  assert.deepEqual(manager.state(), before);
+  assert.equal(f.events.length, count);
+  assert.equal(f.calls[0].signal.aborted, false);
+  f.writeError = null;
+  done.resolve();
+  await flush();
+  assert.equal(f.stored.enabled, true);
+  assert.equal(f.stored.autoInstall, true);
+  assert.equal(f.events.filter(event => event.notify).length, 1);
+});
+
+test('replacing an offered version requires a fresh install decision even if automatic installs are on', async t => {
+  for (const enabled of [true, false]) {
+    const first = release('0.2.253'), replacement = release('0.2.254'), modes = [];
+    const f = fixture(t, { initial:{enabled, available:first}, check:() => replacement,
+      prepare:options => modes.push([options.available.version, options.explicit, options.enabled]) });
+    const manager = f.create();
+    const result = await manager.installNow();
+    assert.deepEqual(modes, [[replacement.version, false, false]]);
+    assert.deepEqual(result.available, replacement);
+    assert.deepEqual(f.stored.available, replacement);
+    assert.equal(f.events.at(-1).notify, true);
+    assert.equal(result.error, '');
+    await manager.installNow();
+    assert.deepEqual(modes[1], [replacement.version, true, enabled]);
+  }
+});
+
+test('an install joining a pending check still targets the version visible before that check', async t => {
+  const lookup = Promise.withResolvers(), modes = [];
+  const f = fixture(t, { initial:{available:release('0.2.253')}, check:() => lookup.promise,
+    prepare:options => modes.push([options.explicit, options.enabled]) });
+  const manager = f.create();
+  const checking = manager.checkNow();
+  assert.equal(manager.installNow(), checking);
+  lookup.resolve(release('0.2.254'));
+  assert.equal((await checking).available.version, '0.2.254');
+  assert.deepEqual(modes, [[false, false]]);
+  assert.equal(f.calls.length, 1);
 });
 
 test('explicit installation joins a pending manual check with scheduling off', async t => {
