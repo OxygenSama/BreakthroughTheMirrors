@@ -12,21 +12,22 @@
   "scripts": {
     "start": "node electron/launch.cjs",
     "restart:dev": "node electron/launch.cjs --restart-dev",
+    "prepare": "husky",
     "pretest": "node -e \"if (process.platform === 'win32') require('electron')\"",
     "test": "node --test test/*.test.cjs",
     "desktop": "node electron/launch.cjs",
     "prepare:vault": "node scripts/prepare-vault.cjs",
     "check:release": "node scripts/audit-source.cjs",
     "check:publisher": "node scripts/publisher.cjs",
+    "build:main": "tsdown",
+    "build:renderer": "vite build",
     "build:update": "node scripts/build-update.cjs",
     "build:portable": "node scripts/build-portable.cjs",
     "build:installer": "node scripts/build-installer.cjs",
     "start:service": "node server.cjs",
-    "lint": "eslint . --cache --concurrency auto",
-    "fix": "eslint . --fix --cache --concurrency auto",
     "typecheck": "tsc -b",
-    "build:main": "tsdown",
-    "build:renderer": "vite build"
+    "lint": "eslint . --cache --concurrency auto",
+    "fix": "eslint . --fix --cache --concurrency auto"
   },
   "dependencies": {
     "dompurify": "3.5.2",
@@ -38,6 +39,8 @@
   },
   "devDependencies": {
     "@antfu/eslint-config": "^10.0.0",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@electron/asar": "4.3.4",
     "@eslint-react/eslint-plugin": "^5.30.10",
     "@types/node": "^24.19.5",
@@ -46,6 +49,7 @@
     "eslint": "^10.17.0",
     "eslint-plugin-format": "^2.0.1",
     "eslint-plugin-react-refresh": "^0.5.8",
+    "husky": "^9.1.7",
     "jiti": "^2.7.0",
     "pe-library": "0.4.1",
     "resedit": "1.7.2",

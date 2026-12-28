@@ -40,7 +40,7 @@ const assets = new Map([
   ],
 ])
 const allowed
-  = /^(?:\.git(?:ignore|attributes)|LICENSE|README\.md|docs\/使用说明\.md|启动最新版\.vbs|package(?:-lock)?\.json|eslint\.config\.ts|tsconfig(?:\.base|\.node|\.renderer)?\.json|tsdown\.config\.ts|vite\.config\.ts|migration\/(?:README\.md|assets\/[\w.-]+\.(?:png|jpg|webp|svg)|plans\/[\w.-]+\/(?:index\.md|[\w.-]+\.md))|server\.cjs|scripts\/windows-installer\.nsi|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/
+  = /^(?:\.git(?:ignore|attributes)|LICENSE|README\.md|docs\/使用说明\.md|启动最新版\.vbs|package(?:-lock)?\.json|eslint\.config\.ts|commitlint\.config\.ts|\.husky\/(?:pre-commit|commit-msg)|tsconfig(?:\.base|\.node|\.renderer)?\.json|tsdown\.config\.ts|vite\.config\.ts|migration\/(?:README\.md|assets\/[\w.-]+\.(?:png|jpg|webp|svg)|plans\/[\w.-]+\/[\w.-]+\.md)|server\.cjs|scripts\/windows-installer\.nsi|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/
 const rules = [
   [
     "用户路径",
