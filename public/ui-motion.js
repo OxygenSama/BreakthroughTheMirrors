@@ -28,9 +28,29 @@
   }
   return {push};
  }
- function attachDisclosure(details,{reducedMotion=()=>false,duration=300}={}){
+ // <details> stays open during the closing animation. The summary records
+ // the user's last choice even if a classroom update replaces the element.
+ function captureDisclosure(details){
+  if(!details)return null;
+  const summary=details.querySelector('summary'),area=details.querySelector('[role="region"]');
+  const expanded=summary.getAttribute('aria-expanded'),active=details.ownerDocument.activeElement;
+  return {text:details.textContent,open:expanded===null?details.open:expanded==='true',
+   scrollTop:area?.scrollTop||0,focus:active===summary?'summary':area&&active===area?'content':null};
+ }
+ function attachDisclosure(details,{reducedMotion=()=>false,duration=300,previous}={}){
   const summary=details.querySelector('summary'),body=details.ownerDocument.createElement('div');body.className='disclosure-content';
-  while(summary.nextSibling)body.append(summary.nextSibling);details.append(body);let current,desired=details.open;
+  while(summary.nextSibling)body.append(summary.nextSibling);
+  details.append(body);
+  if(previous&&previous.text===details.textContent){
+   details.open=previous.open;
+   const area=details.querySelector('[role="region"]');
+   if(details.open&&area&&previous.scrollTop)area.scrollTop=previous.scrollTop;
+   if(previous.focus){
+    const target=previous.focus==='content'&&details.open&&area?area:summary;
+    target.focus({preventScroll:true});
+   }
+  }
+  let current,desired=details.open;
   summary.setAttribute('aria-expanded',String(desired));
   summary.onclick=async event=>{
    event.preventDefault();desired=!desired;
@@ -154,5 +174,5 @@
   return menu.animate([{opacity:fromOpacity},{opacity:opening?1:0}],options).finished.catch(()=>{});
  }
 
- const api={courseOffset,courseFrames,createToasts,attachDisclosure,attachOutsideDismiss,createDialogLifecycle,animateReorder,animateListChange,animateMenu,removeMenu};if(typeof module==='object'&&module.exports)module.exports=api;else root.pojingMotion=api;
+ const api={courseOffset,courseFrames,createToasts,captureDisclosure,attachDisclosure,attachOutsideDismiss,createDialogLifecycle,animateReorder,animateListChange,animateMenu,removeMenu};if(typeof module==='object'&&module.exports)module.exports=api;else root.pojingMotion=api;
 })(globalThis);

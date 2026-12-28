@@ -89,7 +89,7 @@ test('an incoming classroom snapshot renders the slide, questions, AI state and 
  const $=selector=>{
   if(!elements.has(selector)){
    const classes=new Set(selector==='#room'?['hidden']:[]);
-   elements.set(selector,{dataset:{},setAttribute(){},classList:{
+   elements.set(selector,{dataset:{},setAttribute(){},replaceChildren(){this.innerHTML='';},classList:{
     contains:name=>classes.has(name),
     toggle:(name,show)=>show?classes.add(name):classes.delete(name)
    }});
@@ -98,11 +98,12 @@ test('an incoming classroom snapshot renders the slide, questions, AI state and 
  };
  const noop=()=>{};
  const ui=vm.createContext({
-  $,URL,window:{},state:{stateSequence:1,profile:{id:owner}},lastLesson:'',
+  $,URL,window:{},state:{stateSequence:1,profile:{id:owner}},
   classroomSupplements:new Map(),accountButton:$('#account'),sidebarAccountName:$('#name'),
   connectionSignature:'',showConnections:noop,renderAccountAvatar:noop,displaySchoolName:()=>'',esc:String,
   classroomMessages:{refresh(){updates.push('permissions');}},animateClassroomPanel:noop,
   syncEnterButtons:noop,settings:{},knownPublications:new Set(),drafts:new Map(),liveEventsReady:true,
+  stemStates:new Map(),resetClassroomRequests:noop,setRoomInteraction:noop,classroomFullscreen:false,
   activeLessons:[],renderRoomConnection:connection=>updates.push(connection),
   renderSlides:()=>updates.push('slides'),renderProblems:()=>updates.push('questions'),
   renderClassroomAI:()=>updates.push('AI'),queueAI:()=>updates.push('queue')
@@ -118,6 +119,76 @@ test('an incoming classroom snapshot renders the slide, questions, AI state and 
  ui.render({...snapshot,stateSequence:1,lesson:null});
  assert.equal(updates.length,6);
  assert.equal(ui.state.lesson.id,id);
+ for(const map of [ui.classroomSupplements,ui.stemStates,ui.knownPublications,ui.drafts]){
+  if(map.add)map.add('active');else map.set('active',true);
+ }
+ for(const id of ['#slide-stage','#problems'])$(id).innerHTML='classroom only';
+ ui.render({...snapshot,stateSequence:3});
+ assert.equal(ui.stemStates.size,1);
+ assert.equal($('#problems').innerHTML,'classroom only');
+ ui.render({...snapshot,stateSequence:4,lesson:null});
+ for(const map of [ui.classroomSupplements,ui.stemStates,ui.knownPublications,ui.drafts])assert.equal(map.size,0);
+ for(const id of ['#slide-stage','#problems','#timeline'])assert.equal($(id).innerHTML,'');
+});
+
+test('classroom timeline keeps existing rows, trims old rows and replaces changed histories',()=>{
+ const host={rows:[],mutations:0,
+  get childElementCount(){return this.rows.length;},
+  get lastElementChild(){return {remove:()=>{this.rows.pop();this.mutations++;}};},
+  set innerHTML(html){
+   this.rows=html.match(/<div>.*?<\/div>/g)||[html];this.mutations++;
+  },
+  insertAdjacentHTML(where,html){
+   assert.equal(where,'afterbegin');
+   this.rows.unshift(...html.match(/<div>.*?<\/div>/g));this.mutations++;
+  }
+ };
+ const ctx=vm.createContext({$:selector=>{assert.equal(selector,'#timeline');return host;},
+  esc:text=>text.replaceAll('<','&lt;').replaceAll('>','&gt;')});
+ vm.runInContext(section('function renderTimeline(','let slideDownloading='),ctx);
+ const draw=ctx.renderTimeline;
+ const first=[{message:'one',time:2},{message:'two',time:2},{message:'old',time:1}];
+ draw(first,null);
+ const same=structuredClone(first);
+ draw(same,first);assert.equal(host.mutations,1);
+ const next=[{message:'<new>',time:3},...same.slice(0,2)];
+ draw(next,same);
+ assert.equal(host.mutations,3);assert.equal(host.rows.length,3);
+ assert.match(host.rows[0],/&lt;new&gt;/);assert.match(host.rows[2],/two/);
+ const changed=[next[0],{message:'corrected',time:2},next[2]];
+ draw(changed,next);assert.match(host.rows[1],/corrected/);
+ draw(changed.slice(0,1),changed);assert.equal(host.rows.length,1);
+ draw([{message:'invalid',time:'unavailable'}],changed.slice(0,1));assert.match(host.rows[0],/--:--/);
+ draw([],changed);assert.match(host.rows[0],/等待课堂事件/);
+ const cleared=host.mutations;draw([],[]);assert.equal(host.mutations,cleared);
+});
+
+test('a pending answer from the previous classroom cannot block or release the next queue',async()=>{
+ const calls=[];
+ const course=id=>({id,classroomId:'42',slides:[],problems:['1','2'].map(problem=>({
+  id:problem,type:1,cover:'https://example.test/q.png',questionRevision:'r'+problem,dt:1000
+ }))});
+ const context=vm.createContext({
+  window:{pojingClassroomQuestions:require('../public/classroom-questions.js'),pojingAIPolicy:require('../public/ai-policy.js')},
+  settings:{automation:true,courseAIPolicies:{7:{42:{generate:'on',submit:'off'}}}},
+  state:{profile:{id:'7'},connection:'connected',lesson:course('11')},liveEventsReady:true,connectionData:{connections:[]},
+  api:(_path,body)=>new Promise(resolve=>calls.push({body,resolve})),renderProblems(){}
+ });
+ vm.runInContext(section('let aiReady=','function connectionModelLabel('),context);
+ vm.runInContext('aiReady=true;queueAI()',context);
+ const next=course('12');
+ context.state.lesson=next;
+ vm.runInContext('resetClassroomRequests();queueAI();queueAI()',context);
+ const order=()=>calls.map(({body})=>[body.lessonId,body.problemId]);
+ assert.deepEqual(order(),[['11','1'],['12','1']]);
+ calls[0].resolve({answers:['A']});await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(order(),[['11','1'],['12','1']]);
+ assert.equal(next.aiAnswers,undefined);
+ calls[1].resolve({answers:['B']});await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(order(),[['11','1'],['12','1'],['12','2']]);
+ calls[2].resolve({answers:['C']});await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(Array.from(next.aiAnswers,x=>x.result.answers[0]),['B','C']);
+ assert.equal(vm.runInContext('aiRequests.size',context),0);
 });
 
 test('in-memory drafts have the same account and classroom boundaries as session storage',()=>{

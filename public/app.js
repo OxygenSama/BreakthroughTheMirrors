@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-let state={},key='',page=0,lastLesson='',problemVersion='',slideVersion='',pollGeneration=0,liveRequest=null;
+let state={},key='',page=0,problemVersion='',slideVersion='',pollGeneration=0,liveRequest=null;
 let connectionSignature='';
 const drafts=new Map,autoAttempted=new Set,manuallyLeftLessons=new Set;let leavingLesson=false,enteringRoom=null,officialHomework=null;const chatState={threads:[],active:null,busy:false,controller:null,connectionId:null};
 const classroomSupplements=new Map;
@@ -278,7 +278,20 @@ function render(next,{reloadAvatar=false}={}){
     chatSession?.owner===verifying&&chatSession.saved!==chatSession.revision){
   scheduleChatSave();
  }
- const previousUser=state.profile?.id,previousDeck=state.lesson?.presentationId;if(previousUser!==next.profile?.id||state.lesson?.id!==next.lesson?.id)classroomSupplements.clear();state=next;if(previousUser!==state.profile?.id){
+ const previousUser=state.profile?.id,previousDeck=state.lesson?.presentationId;
+ const classroomChanged=previousUser!==next.profile?.id||state.lesson?.id!==next.lesson?.id;
+ const previousEvents=classroomChanged?null:state.lesson?.events;
+ if(classroomChanged){
+  resetClassroomRequests();
+  classroomSupplements.clear();stemStates.clear();knownPublications.clear();drafts.clear();
+  classroomProblemId=null;page=0;problemVersion='';slideVersion='';
+  for(const selector of ['#problems','#slide-stage','#timeline','#presentations','#thumbnails'])$(selector).replaceChildren();
+  delete $('#presentations').dataset.version;
+  delete $('#thumbnails').dataset.signature;
+  $('#room-name').textContent='课堂';
+ }
+ state=next;
+ if(previousUser!==state.profile?.id){
  checkinResults.clear();checkinNotices.clear();
  profileRequest=null;profileRetryAt=0;lastProfileRead=Date.now();
  homeworkJobsApplied=++homeworkJobsRequest;homeworkScheduledStart=false;
@@ -303,11 +316,7 @@ function render(next,{reloadAvatar=false}={}){
  if(changed){if(!room){setRoomInteraction(false);if($('#room-tools-dialog').open)dismissAnimated('#room-tools-dialog');if(classroomFullscreen)setClassroomFullscreen(false).catch(error=>toast(error.message));}animateClassroomPanel(room?roomPanel:landing);}
  syncEnterButtons();
  if(room){
-  if(previousUser!==profile?.id||lastLesson!==room.id){
-   settings.followTeacher=true;
-   classroomProblemId=null;knownPublications.clear();page=0;problemVersion='';slideVersion='';drafts.clear();
-  }
-  lastLesson=room.id;
+  if(classroomChanged)settings.followTeacher=true;
   renderRoomConnection(liveEventsReady?state.connection:'reconnecting');
   $('#room-name').textContent=room.name||activeLessons.find(lesson=>lesson.id===room.id)?.name||'课堂';
   const pkey=JSON.stringify([room.presentations,room.presentationId]);if($('#presentations').dataset.version!==pkey){$('#presentations').innerHTML=(room.presentations.length?room.presentations:[{id:'',title:'等待老师课件'}]).map(x=>`<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('');$('#presentations').value=room.presentationId;$('#presentations').dataset.version=pkey;$('#presentations').disabled=!room.presentations.length;window.syncSelects?.();}
@@ -318,9 +327,30 @@ function render(next,{reloadAvatar=false}={}){
   renderProblems();
   renderClassroomAI();
   queueAI();
-  $('#timeline').innerHTML=room.events.map(x=>`<div><time>${new Date(x.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</time><span>${esc(x.message)}</span></div>`).join('')||'<p class="muted">等待课堂事件…</p>';
- }else{lastLesson='';}
-
+  renderTimeline(room.events,previousEvents);
+ }
+}
+function renderTimeline(events,previous){
+ const host=$('#timeline');
+ if(!events.length){
+  if(!previous||previous.length)host.innerHTML='<p class="muted">等待课堂事件…</p>';
+  return;
+ }
+ // The platform prepends events and trims the oldest ones. Only reuse rows
+ // if the full overlapping sequence still matches, including repeated times.
+ const same=(a,b)=>!!b&&a.time===b.time&&a.message===b.message;
+ const count=previous?.length?events.findIndex(event=>same(event,previous[0])):-1;
+ const incremental=count>=0&&events.every((event,i)=>i<count||same(event,previous[i-count]));
+ if(incremental&&!count&&events.length===previous.length)return;
+ const added=incremental?events.slice(0,count):events;
+ const clock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit'});
+ const html=added.map(event=>{
+  const time=new Date(event.time);
+  return '<div><time>'+(Number.isFinite(time.getTime())?clock.format(time):'--:--')+'</time><span>'+esc(event.message)+'</span></div>';
+ }).join('');
+ if(!incremental){host.innerHTML=html;return;}
+ if(html)host.insertAdjacentHTML('afterbegin',html);
+ while(host.childElementCount>events.length)host.lastElementChild.remove();
 }
 let slideDownloading=false;
 const slideDownload=$('#slide-download');
@@ -401,7 +431,7 @@ function renderSlides(){const room=state.lesson,slides=room?.slides??[];
  if(room){
   const deck=String(room.presentationId??''),current=slides[page],url=safeImage(current?.cover||'');
   const title=url?'':current?current.title||'本页暂无图片':'暂无课件';
-  const version=JSON.stringify([room.id,deck,page,url,title]);
+  const version=JSON.stringify([state.profile?.id,room.id,deck,page,url,title]);
   if(version!==slideVersion){slideVersion=version;void showSlide(url,title,room.id,deck,page,version);}
  }
  $('#page-count').textContent=`${slides.length?page+1:0} / ${slides.length}`;$('#prev-slide').disabled=page<=0;$('#next-slide').disabled=page>=slides.length-1;
@@ -602,7 +632,7 @@ function renderProblems(){
  const dissolve=animateQuestion&&classroomFullscreen&&Number.isInteger(problem?.pageIndex)&&
   previous?.pageIndex===problem.pageIndex&&previous.presentationId===problem.presentationId;
  const outgoing=dissolve?host.firstElementChild.cloneNode(true):null;
- const explanationOpen=!questionChanged&&host.querySelector('.ai-explanation')?.open;
+ const explanationState=!questionChanged&&result?window.pojingMotion.captureDisclosure(host.querySelector('.ai-explanation')):null;
  const previousStem=host.querySelector('.problem-stem');
  if(previousStem){
   const key=previousStem.dataset.stemKey;
@@ -633,7 +663,7 @@ function renderProblems(){
   '<input type="file" class="problem-ai-file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden>'+
   '<button type="button" class="secondary problem-ai-upload" title="可右键粘贴或拖入图片"'+(uploadDisabled?' disabled':'')+'>'+(supplement?.reading?'读取图片中…':'上传图片')+'</button></div>'+
   (supplement?.image?classroomSupplementMarkup(supplement):'')+
-  (result?'<details class="ai-explanation"'+(explanationOpen?' open':'')+'><summary><strong>'+esc(result.answers.join(problem.type===4?' / ':'、'))+'</strong><span class="ai-explanation-label">解析</span></summary><div class="ai-explanation-scroll" tabindex="0" role="region" aria-label="AI 解析"><p>'+esc(result.explanation||'暂无解析')+'</p></div></details>'+
+  (result?'<details class="ai-explanation"><summary><strong>'+esc(result.answers.join(problem.type===4?' / ':'、'))+'</strong><span class="ai-explanation-label">解析</span></summary><div class="ai-explanation-scroll" tabindex="0" role="region" aria-label="AI 解析"><p>'+esc(result.explanation||'暂无解析')+'</p></div></details>'+
    (result.submissionError?'<p class="problem-ai-error" role="status">提交失败，'+esc(result.submissionError)+'</p>':''):'')+
   (pending||waitingForCover?'<div class="ai-explanation-pending" role="status"><span class="ai-breathing">'+generationLabel+'</span></div>':searchNotice)+
   (failure?'<div class="ai-explanation-failed" role="status"><div class="ai-explanation-scroll" tabindex="0" role="region" aria-label="AI 解题结果"><p class="problem-ai-error">'+esc(failure.message)+'</p></div></div>':'')+'</div>':'';
@@ -674,7 +704,7 @@ function renderProblems(){
    if(stemPanel.open)viewport.scrollTop=entry.scrollTop;
   });
  }
- if(result)window.pojingMotion.attachDisclosure(form.querySelector('.ai-explanation'),{reducedMotion});
+ if(result)window.pojingMotion.attachDisclosure(form.querySelector('.ai-explanation'),{reducedMotion,previous:explanationState});
  if(outgoing){
   outgoing.inert=true;
   outgoing.setAttribute('aria-hidden','true');
@@ -1228,8 +1258,11 @@ saveSettings();$('#advanced').onclick=()=>tab('settings');
 // Start after desktop preferences are applied.
 
 
-let aiReady=false,automaticAI=false;
+let aiReady=false,automaticAI=null;
 const aiAttempted=new Map,aiRequests=new Map;
+function resetClassroomRequests(){
+ automaticAI=null;aiRequests.clear();aiAttempted.clear();
+}
 const classroomSearchLabels={
  'no-query':'未提取到可用搜索词',
  found:'联网搜索已返回结果',
@@ -1291,9 +1324,11 @@ function queueAI(){
    !room.aiAnswers?.some(entry=>entry.problemId===item.id&&entry.questionRevision===item.questionRevision);
  });
  if(!problem)return;
- automaticAI=true;
+ // A late completion from the previous classroom cannot release this queue.
+ const operation={};
+ automaticAI=operation;
  solveAI(problem.id,{automatic:true,submit:[1,2].includes(problem.type)&&policy.submit})
-  .finally(()=>{automaticAI=false;queueAI();});
+  .finally(()=>{if(automaticAI===operation){automaticAI=null;queueAI();}});
 }
 
 function connectionModelLabel(model){

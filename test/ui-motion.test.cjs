@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {courseOffset,courseFrames,attachDisclosure,createToasts}=require('../public/ui-motion.js');
+const {courseOffset,courseFrames,captureDisclosure,attachDisclosure,createToasts}=require('../public/ui-motion.js');
 
 test('the complete course page and native view share the same movement curve and end exactly at rest',()=>{
  const frames=courseFrames(16);assert.equal(frames[0].transform,'translateY(16px)');assert.equal(frames.at(-1).transform,'translateY(0px)');
@@ -11,6 +11,64 @@ function disclosure(){
  const animations=[],summary={nextSibling:{},setAttribute(){}},body={style:{},append(){summary.nextSibling=null;},getBoundingClientRect(){return {height:this.visualHeight??(this.style.height&&this.style.height!=='auto'?Number.parseFloat(this.style.height):72)};},scrollHeight:62,animate(frames,options){let resolve,reject;const result={frames,options,finished:new Promise((a,b)=>{resolve=a;reject=b;}),finish:()=>resolve(),cancel:()=>reject(Error('canceled'))};animations.push(result);return result;}};
  const details={open:false,ownerDocument:{createElement:()=>body},querySelector:()=>summary,append(){}};return {details,summary,body,animations};
 }
+function explanation(text='Long answer'){
+ const f=disclosure(),area={scrollTop:0},document=f.details.ownerDocument;
+ f.details.textContent=text;
+ f.details.querySelector=selector=>selector==='summary'?f.summary:area;
+ f.summary.setAttribute=(name,value)=>{f.summary[name]=value;};
+ f.summary.getAttribute=name=>f.summary[name]??null;
+ for(const node of [f.summary,area])node.focus=options=>{
+  assert.deepEqual(options,{preventScroll:true});
+  document.activeElement=node;
+ };
+ return {...f,area,document};
+}
+
+test('a live update during collapse keeps the intended closed state and summary focus',async t=>{
+ t.after(()=>{delete global.getComputedStyle;});
+ global.getComputedStyle=()=>({opacity:'1'});
+ const old=explanation();old.details.open=true;
+ attachDisclosure(old.details);
+ old.document.activeElement=old.summary;
+ const closing=old.summary.onclick({preventDefault(){}});
+ assert.equal(old.details.open,true);
+ const fresh=explanation();
+ attachDisclosure(fresh.details,{previous:captureDisclosure(old.details)});
+ assert.equal(fresh.details.open,false);
+ assert.equal(fresh.summary.getAttribute('aria-expanded'),'false');
+ assert.equal(fresh.document.activeElement,fresh.summary);
+ old.animations[0].finish();await closing;
+ assert.equal(fresh.details.open,false);
+});
+
+test('a live update preserves the position and focus only for matching explanation text',()=>{
+ const old=explanation();old.details.open=true;attachDisclosure(old.details);
+ old.document.activeElement=old.area;old.area.scrollTop=220;
+ const previous=captureDisclosure(old.details);
+ const fresh=explanation();
+ attachDisclosure(fresh.details,{previous});
+ assert.equal(fresh.details.open,true);
+ assert.equal(fresh.area.scrollTop,220);
+ assert.equal(fresh.document.activeElement,fresh.area);
+ const other=explanation('Replacement');
+ attachDisclosure(other.details,{previous});
+ assert.equal(other.details.open,false);
+ assert.equal(other.area.scrollTop,0);
+ assert.equal(other.document.activeElement,undefined);
+ assert.equal(captureDisclosure(null),null);
+});
+
+test('a live update during expansion does not take focus from another control',async()=>{
+ const old=explanation();attachDisclosure(old.details);
+ old.document.activeElement={};
+ const opening=old.summary.onclick({preventDefault(){}});
+ const fresh=explanation();
+ attachDisclosure(fresh.details,{previous:captureDisclosure(old.details)});
+ assert.equal(fresh.details.open,true);
+ assert.equal(fresh.document.activeElement,undefined);
+ old.animations[0].finish();await opening;
+});
+
 test('disclosures measure the natural border box and do not change height when the animation releases',async()=>{
  const fixture=disclosure();global.getComputedStyle=()=>({opacity:'1'});attachDisclosure(fixture.details);
  const result=fixture.summary.onclick({preventDefault(){}});const animation=fixture.animations[0];assert.equal(animation.frames.at(-1).height,'72px');assert.equal(fixture.body.style.height,'72px');
