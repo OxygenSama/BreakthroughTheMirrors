@@ -351,6 +351,62 @@ test('official course entry animates before a slow load and reveals the loaded p
  assert.deepEqual(calls,['official-page','animate','load','position','show']);
 });
 
+function paperOverlay({compact=false,official=true}={}){
+ const calls=[];
+ const media={matches:compact,addEventListener(name,fn){assert.equal(name,'change');this.resize=fn;}};
+ const input={focus({preventScroll}){assert(preventScroll);calls.push('focus');}};
+ function surface(label){
+  const classes=new Set();
+  return {open:false,modal:false,classList:{
+   add:key=>classes.add(key),remove:key=>classes.delete(key),contains:key=>classes.has(key),
+   toggle(key,on){if(on)classes.add(key);else classes.delete(key);}
+  },contains:el=>el===input,show(){assert(!this.open);this.open=true;calls.push(label+' side');},
+  showModal(){assert(!this.open);this.open=this.modal=true;calls.push(label+' modal');},
+  close(){this.open=this.modal=false;calls.push(label+' closed');}};
+ }
+ const paper=surface('paper'),confirm=surface('confirm');
+ const elements={'#official-page':{classList:{contains:()=>!official}},
+  '#homework-plan-dialog':paper,'#homework-overwrite-dialog':confirm,'#notifications-panel':{matches:()=>false}};
+ const context=vm.createContext({
+  $:id=>elements[id],matchMedia:()=>media,syncOfficialOverlays(){},reducedMotion:()=>true,
+  document:{activeElement:input,querySelector:()=>paper.modal||confirm.modal},
+  window:{pojingMotion:require('../public/ui-motion.js'),pojingDesktop:{hideCourse:()=>calls.push('hide'),showCourse:()=>calls.push('show')}}
+ });
+ vm.runInContext(source.slice(source.indexOf('const dialogTransitions='),source.indexOf('if(runtimeInfo?.updates)'))+
+  source.slice(source.indexOf('const compactPaperWindow='),source.indexOf("for(const dialog of [$('#notification-detail-dialog')")),context);
+ return {calls,context,paper,resize(small){media.matches=small;media.resize();}};
+}
+
+test('small course windows and standalone papers open as modals immediately',()=>{
+ for(const options of [{compact:true},{official:false}]){
+  const {calls,context}=paperOverlay(options);
+  context.showPaperDialog();
+  assert.deepEqual(calls,['hide','paper modal']);
+ }
+});
+
+test('shrinking an open course paper preserves focus and waits for dismissal before restoring the course',async()=>{
+ const {calls,context,paper,resize}=paperOverlay();
+ context.showPaperDialog();resize(true);resize(false);
+ assert.deepEqual(calls,['paper side','paper closed','hide','paper modal','focus']);
+ assert(!paper.classList.contains('course-side-dialog'));
+ await context.dismissAnimated('#homework-plan-dialog');
+ context.showPaperDialog();
+ assert.deepEqual(calls.slice(-3),['paper closed','show','paper side']);
+});
+
+test('an overwrite prompt stays on top during resize without revealing the course between dialogs',async()=>{
+ const {calls,context,resize}=paperOverlay();
+ context.showPaperDialog();context.showAnimated('#homework-overwrite-dialog');
+ resize(true);
+ assert.deepEqual(calls,['paper side','hide','confirm modal']);
+ await context.dismissAnimated('#homework-overwrite-dialog');
+ assert(!calls.includes('show'));
+ assert.deepEqual(calls.slice(-4),['paper closed','hide','paper modal','focus']);
+ await context.dismissAnimated('#homework-plan-dialog');
+ assert.equal(calls.at(-1),'show');
+});
+
 test('opening login starts QR generation immediately',()=>{
  const dialog={open:false,addEventListener(){}},calls=[];
  const context={state:{profile:null},$:()=>dialog,tab(){},syncLoginNode(){},showAnimated(){dialog.open=true;calls.push('open');},generateQr(){calls.push('qr');}};vm.createContext(context);

@@ -380,11 +380,36 @@
 #homework-overwrite-message { line-height: 1.65; color: var(--subtle); overflow: auto; }
 #homework-overwrite-dialog .dialog-actions > button { flex: 1 1 8em; }
 @media (max-height: 36rem) {
-  #homework-plan-dialog:has(#homework-preview:not([hidden])):not(.course-side-dialog) {
+  #homework-plan-dialog:has(:where(#homework-preview:not([hidden]))):not(.course-side-dialog) {
     --homework-dialog-pad: 16px; max-block-size: calc(100dvh - 24px);
   }
   #homework-preview-nav { margin-block-start: 8px; padding-block-start: 8px; }
   #homework-plan-dialog > .dialog-actions { margin-block-start: 8px; }
+}
+@media (max-height: 24rem) {
+  #homework-plan-dialog:not(.course-side-dialog), #homework-overwrite-dialog[open] {
+    --homework-dialog-pad: 14px; --dialog-close-inset: 6px;
+    max-block-size: calc(100dvh - 16px); padding-block: 9px 10px;
+  }
+  .homework-plan-heading, #homework-overwrite-dialog h2 { margin-block-end: 6px; }
+  #homework-plan-result:not([hidden]) ~ #homework-preview { margin-block-start: 6px; }
+  #homework-preview, #homework-preview-page, .homework-preview-question { gap: 8px; }
+  #homework-preview-nav { margin-block-start: 5px; padding-block-start: 5px; }
+  #homework-plan-dialog > .dialog-actions, #homework-overwrite-dialog .dialog-actions {
+    margin-block-start: 6px; gap: 6px;
+  }
+  #homework-plan-dialog > .dialog-actions > button { min-height: 34px; padding-inline: 9px; }
+}
+@media (max-height: 15rem) {
+  #homework-plan-dialog:not(.course-side-dialog), #homework-overwrite-dialog[open] {
+    --dialog-close-inset: 2px;
+    max-block-size: calc(100dvh - 4px); padding-block: 5px 6px;
+  }
+  /* Keep the questions readable even if a second row of actions is needed. */
+  #homework-plan-dialog[open] { grid-template-rows: auto minmax(2.5rem,1fr) auto auto; overflow-y: auto; }
+  .homework-plan-heading { margin-block-end: 3px; }
+  #homework-preview-nav { margin-block-start: 3px; padding-block-start: 3px; }
+  #homework-plan-dialog > .dialog-actions { margin-block-start: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .homework-preview-option, #homework-question-strip > button, #homework-preview-state,

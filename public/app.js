@@ -1465,7 +1465,7 @@ for(const id of ['#login-dialog','#profile-dialog','#api-help-dialog'])window.po
 const reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 const dialogTransitions=window.pojingMotion.createDialogLifecycle({
  reducedMotion,beforeModal:()=>window.pojingDesktop?.hideCourse(),afterClose:()=>{
-  if(!document.querySelector('dialog:modal')&&!$('#official-page').classList.contains('hidden'))window.pojingDesktop?.showCourse();
+  if(!document.querySelector('dialog:modal')&&!$('#official-page').classList.contains('hidden')&&!expandDockedPaper())window.pojingDesktop?.showCourse();
  }
 });
 function showAnimated(id,options){return dialogTransitions.show($(id),options);}
@@ -1940,17 +1940,7 @@ function showHomeworkDetails(item,{historical=false,takeover=false}={}){
  planRequestAt=0;planRequestError='';
  $('#homework-plan-name').textContent=item.title;
  $('#homework-plan-name').title=item.title;
- const dialog=$('#homework-plan-dialog');
- if($('#official-page').classList.contains('hidden'))showAnimated('#homework-plan-dialog');
- else{
-  if(!dialog.open){
-   const notices=$('#notification-detail-dialog.course-side-dialog');
-   if(notices)dialogTransitions.closeNow(notices);
-   if($('#notifications-panel').matches(':popover-open'))$('#notifications-panel').hidePopover();
-   dialog.classList.add('course-side-dialog');
-  }
-  showAnimated('#homework-plan-dialog',{modal:false});syncOfficialOverlays();
- }
+ showPaperDialog();
  $('#homework-plan-scroll').scrollTop=0;
  if(takeover){showHomeworkJob();runPaperAction('adopt');}
  else loadHomeworkPreview(item,planRevision);
@@ -2540,6 +2530,33 @@ function syncOfficialOverlays(noticeOpening=$('#notifications-panel').matches(':
  page.classList.toggle('analysis-docked',analysis.open&&analysis.classList.contains('course-side-dialog'));
  syncOfficialBounds();
 }
+const compactPaperWindow=matchMedia('(max-height: 28rem), (max-width: 42rem)');
+function showPaperDialog(){
+ const dialog=$('#homework-plan-dialog'),official=!$('#official-page').classList.contains('hidden');
+ if(!dialog.open){
+  if(official){
+   const notice=$('#notification-detail-dialog.course-side-dialog');
+   if(notice)dialogTransitions.closeNow(notice);
+   if($('#notifications-panel').matches(':popover-open'))$('#notifications-panel').hidePopover();
+  }
+  dialog.classList.toggle('course-side-dialog',official&&!compactPaperWindow.matches);
+ }
+ showAnimated('#homework-plan-dialog',{modal:!dialog.classList.contains('course-side-dialog')});
+ if(official)syncOfficialOverlays();
+}
+function expandDockedPaper(){
+ const dialog=$('#homework-plan-dialog');
+ if(!compactPaperWindow.matches||!dialog.open||!dialog.classList.contains('course-side-dialog')||
+    dialog.classList.contains('closing')||document.querySelector('dialog:modal'))return false;
+ // Reuse this paper and its draft. The native course view must stay hidden
+ // under the modal until it closes, even if the window gets larger again.
+ const focused=document.activeElement;
+ dialogTransitions.closeNow(dialog);
+ showPaperDialog();
+ if(dialog.contains(focused))focused.focus({preventScroll:true});
+ return true;
+}
+compactPaperWindow.addEventListener('change',expandDockedPaper);
 for(const dialog of [$('#notification-detail-dialog'),$('#homework-plan-dialog')])dialog.addEventListener('close',()=>{
  if(!dialog.open&&dialog.classList.contains('course-side-dialog')){dialog.classList.remove('course-side-dialog');syncOfficialOverlays();}
 });
