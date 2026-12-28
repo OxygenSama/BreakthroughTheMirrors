@@ -59,7 +59,7 @@ async function fixture(ids=[]){
   window:{pojingChatFiles:{supported:()=>true},pojingChatView:require('../public/chat-view.js'),pojingChatProgress:require('../public/chat-progress.js')},
   setTimeout(fn){timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),
   setInterval(){},clearInterval(){},requestAnimationFrame:()=>1,cancelAnimationFrame(){},
-  updateCanPrompt:true,enteringRoom:null,leavingLesson:false,slideDownloading:false,speechUI:{isBusy:()=>false},
+  updateCanPrompt:true,connectionWrite:null,connectionTest:null,enteringRoom:null,leavingLesson:false,slideDownloading:false,speechUI:{isBusy:()=>false},
   homeworkScheduledStart:false,homeworkOpening:false,pendingPlanRequests:0,homeworkJobs:[],
   readAttachmentData:async()=>'',resetChatMenu(){},syncChatModels(){},renderChat(){},renderChatThreads(){},toast:s=>notices.push(s),
  });

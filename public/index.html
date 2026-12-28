@@ -152,14 +152,14 @@
 <label class="api-field"><span>连接名称</span><input name="name" placeholder="例如：常用连接"></label>
 <label class="api-field"><span>接口地址</span><input name="url" type="url" placeholder="https://example.com/v1" required aria-describedby="api-url-error"><small id="api-url-error" class="field-error" data-error-for="url" role="alert"></small></label>
 <div class="api-field api-model-field"><label for="api-model-input">模型名称</label><div id="api-model-editor"><div id="api-model-tags"></div><input id="api-model-input" name="model" placeholder="输入模型 ID，按回车添加" spellcheck="false" aria-describedby="api-model-error"></div><small id="api-model-error" class="field-error" data-error-for="model" role="alert"></small></div>
-<label class="api-field"><span>API Key</span><input name="key" type="password" placeholder="留空保留原密钥" autocomplete="off" aria-describedby="api-key-error"><small id="api-key-error" class="field-error" data-error-for="key" role="alert"></small></label>
+<label class="api-field"><span>API Key</span><input name="key" type="password" placeholder="输入 API Key" autocomplete="off" aria-describedby="api-key-error"><small id="api-key-error" class="field-error" data-error-for="key" role="alert"></small></label>
 </form>
 <div class="api-actions"><button class="secondary" form="ai-form" type="submit">保存配置</button><button id="ai-test" class="secondary" type="button">测试连接</button></div>
 </fieldset>
 </div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span id="about-version">0.2.249</span></div>
+<h2>关于破镜</h2><span id="about-version">0.2.250</span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -184,6 +184,10 @@
 </details>
 <details>
 <summary>更新历史</summary>
+<div class="release-entry">
+<div class="release-heading"><h3>0.2.250</h3></div>
+<p>更换接口地址后，测试和保存都不会沿用原密钥。连接保存失败时继续使用原配置，切换账号时停止未完成的连接测试。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>0.2.249</h3></div>
 <p>老师收题或延长时间时，随堂解析会保留展开状态和阅读位置。切换课堂或账号后，上一堂课的请求不会再阻塞当前课堂。课堂动态只在内容变化时更新。</p>
@@ -351,7 +355,7 @@
 <div class="dialog-body">
 <button id="api-help-close" class="close" type="button" aria-label="关闭配置说明">×</button>
 <h2 id="api-help-title">配置 API 连接</h2>
-<ol><li>从模型服务商获取接口地址、模型 ID 和 API Key。</li><li>点「＋」新增连接。每输入一个模型 ID，按回车添加，再点「保存配置」。</li><li>点「测试连接」逐一检查此连接的模型。修改已有连接时，密钥留空会保留原值。</li></ol>
+<ol><li>从模型服务商获取接口地址、模型 ID 和 API Key。</li><li>点「＋」新增连接。每输入一个模型 ID，按回车添加。</li><li>点「测试连接」检查各个模型，确认后点「保存配置」。</li><li>请求地址不变时，密钥留空会保留原值。换地址后请重新填写。留空测试时不会发送密钥，留空保存会移除原密钥。</li></ol>
 </div></dialog>
 <dialog id="connection-delete-dialog" aria-labelledby="connection-delete-title">
 <div class="dialog-body">

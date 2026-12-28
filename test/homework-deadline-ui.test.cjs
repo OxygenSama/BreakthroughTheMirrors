@@ -224,7 +224,7 @@ test('refreshing an unconfirmed start needs no paper revision, and historical ex
 function restartFixture(){
  const f=fixture(),{ui,job}=f,requests=[];
  Object.assign(ui,{
-  updateCanPrompt:true,loggingOut:false,enteringRoom:null,leavingLesson:false,slideDownloading:false,
+  updateCanPrompt:true,connectionWrite:null,connectionTest:null,loggingOut:false,enteringRoom:null,leavingLesson:false,slideDownloading:false,
   speechUI:{isBusy:()=>false},chatState:{},chatAttaching:false,chatComposing:false,
   AbortSignal,homeworkScheduledStart:false,dismissAnimated(){f.control('dialog').open=false;},
   api(route){

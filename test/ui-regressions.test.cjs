@@ -217,11 +217,73 @@ test('logout resets API form fields and selectors instead of retaining the previ
  const nodes=new Map;
  const get=id=>{if(!nodes.has(id))nodes.set(id,{classList:{toggle(){},add(){}},elements,reset(){for(const field of Object.values(elements))field.value='';}});return nodes.get(id);};
  const context={$:get,state:{profile:null},connectionSignature:'',connectionForm:get('#ai-form'),connectionModels:['old-model'],aiReady:true,window:{syncSelects(){}},renderCoursePolicies(){},renderClassroomAI(){},syncChatModels(){},showFormErrors(){},renderConnectionModels(){},esc:String};vm.createContext(context);
- vm.runInContext(source.slice(source.indexOf('function editConnection('),source.indexOf("$('#ai-connections').onchange")),context);
+ context.window.pojingForms=require('../public/form-validation.js');
+ Object.assign(context,{connectionWrite:null,connectionTest:null,savedConnection:null,enteredKeyAddress:''});
+ vm.runInContext(source.slice(source.indexOf('function cancelConnectionTest('),source.indexOf('function hasUnsavedConnection('))+
+  source.slice(source.indexOf('function editConnection('),source.indexOf("$('#ai-connections').onchange")),context);
  context.showConnections({configured:false,connections:[]});
  for(const field of Object.values(elements))assert.equal(field.value,'');
  assert.equal(get('#api-account-controls').disabled,true);assert.equal(get('#ai-connections').innerHTML,'');assert.equal(context.aiReady,false);
  assert.equal(context.connectionModels.length,0);assert.equal(get('#ai-delete-slot').inert,true);
+});
+
+test('the API form keeps a typed key only at the chosen destination, without retaining the key in the saved data',()=>{
+ const values={name:'test',url:'https://provider.example/v1',key:''};
+ const elements=Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{value}]));
+ const messages=[],savedConnection={name:values.name,url:values.url,hasKey:true,models:['a']};
+ const c=vm.createContext({window:{pojingForms:require('../public/form-validation.js')},
+  connectionForm:{elements},savedConnection,enteredKeyAddress:'',state:{profile:{id:'7'}},
+  connectionModels:['a'],modelInput:{value:''},toast:message=>messages.push(message)});
+ vm.runInContext(source.slice(source.indexOf('function updateConnectionKeyHint('),source.indexOf("connectionForm.addEventListener('input'")),c);
+ c.updateConnectionKeyHint();
+ assert.equal(c.hasUnsavedConnection(),false);
+ assert.equal(elements.key.placeholder,'留空保留原密钥');
+ elements.key.value='typed-fixture';
+ c.updateConnectionKeyHint(true);
+ assert.equal(c.hasUnsavedConnection(),true);
+ elements.url.value=values.url+'/chat/completions/';
+ c.updateConnectionKeyHint();
+ assert.equal(elements.key.value,'typed-fixture');
+ elements.url.value='https://other.example/v1';
+ assert.equal(c.updateConnectionKeyHint(),false);
+ assert.equal(elements.key.value,'');
+ assert.match(elements.key.placeholder,/不使用密钥/);
+ assert.equal(messages.length,1);
+ assert(!JSON.stringify([messages,savedConnection]).includes('typed-fixture'));
+ elements.url.value=values.url;
+ c.updateConnectionKeyHint();
+ assert.equal(c.hasUnsavedConnection(),false);
+ c.connectionModels.push('b');
+ assert.equal(c.hasUnsavedConnection(),true);
+});
+
+test('a pending connection write cannot replace a new account or unlock another save',async()=>{
+ const first=Promise.withResolvers(),second=Promise.withResolvers();
+ const applied=[],controls={},select={},pending=[first,second];
+ const c=vm.createContext({
+  state:{profile:{id:'7'}},connectionWrite:null,savedConnection:{id:'old'},window:{syncSelects(){}},
+  $:selector=>selector==='#api-account-controls'?controls:select,
+  api:()=>pending.shift().promise,cancelConnectionTest(){},showConnections:value=>applied.push(value)
+ });
+ vm.runInContext(source.slice(source.indexOf('async function writeConnection('),source.indexOf('connectionForm.onsubmit=')),c);
+ const a=c.writeConnection('config',{owner:'7'});
+ assert(controls.disabled);
+ assert.equal(await c.writeConnection('select',{owner:'7'}),false);
+ c.state.profile.id='8';
+ c.connectionWrite=null;
+ const b=c.writeConnection('config',{owner:'8'});
+ first.resolve('previous');
+ assert.equal(await a,false);
+ assert(controls.disabled);
+ assert.deepEqual(applied,[]);
+ second.resolve('new');
+ assert.equal(await b,true);
+ assert(!controls.disabled);
+ assert.deepEqual(applied,['new']);
+ c.api=async()=>{throw Error('save failed');};
+ await assert.rejects(c.writeConnection('select',{owner:'8'}),/save failed/);
+ assert.equal(select.value,'old');
+ assert(!controls.disabled);
 });
 
 function logoutFixture({save=async()=>true,discard=false}={}){

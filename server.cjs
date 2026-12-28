@@ -20,7 +20,14 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  if(savedSession?.cookie)platform.origin=rainOrigin(savedSession.origin||'https://changjiang.yuketang.cn');
  if(savedSession?.cookie&&Array.isArray(savedSession.checkins))platform.checkins=new Map(savedSession.checkins.filter(x=>x?.owner===savedSession.profile?.id&&/^\d{1,30}$/.test(String(x?.id))&&Date.now()-Number(x.at)<4*60*60*1000).map(x=>[String(x.id),x]));
  if(savedSession?.cookie){for(const item of savedSession.cookie.split(';')){const i=item.indexOf('=');if(i>0)platform.cookies.set(item.slice(0,i).trim(),item.slice(i+1).trim());}}
- const syncAccount=()=>{if(connections.activate(active.profile))onAIConfig(connections.export());};
+ const syncAccount=()=>{
+  const legacy=connections.legacy;
+  if(!connections.activate(active.profile)||!legacy||connections.legacy)return;
+  // Only migration changes the archive on login. Merely switching accounts
+  // (including shutdown) must not trigger another credential write.
+  try{onAIConfig(connections.export());}
+  catch{log?.error(Error('旧版 API 设置迁移未写入，将在下次启动重试'),{source:'server'});}
+ };
  const syncSession=()=>{
   if(stopping)return;
   homeworkRunner.syncSession();
@@ -327,6 +334,12 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     }
     if(req.method!=='POST')return json(res,405,{error:'不支持的请求方法'});
     const input=await body(req,requestLimit(url.pathname));let result={};
+    if(/^\/api\/ai\/(config|select|delete|test|chat|chat-title|chat-stream)$/.test(url.pathname)&&
+     (active.profile?.id!==requestOwner||active.epoch!==requestEpoch||
+      input.owner!==undefined&&String(input.owner)!==String(requestOwner)||
+      url.pathname==='/api/ai/delete'&&input.owner===undefined)){
+     return json(res,409,{error:'账号已切换，请重新选择连接',code:409});
+    }
     const currentRoom=()=>!!requestOwner&&input?.owner===requestOwner&&active.profile?.id===requestOwner&&
      active.epoch===requestEpoch&&!!requestLesson&&active.lesson===requestLesson&&
      active.ws===requestSocket&&input.lessonId===requestLesson.id;
@@ -385,9 +398,22 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     if(url.pathname==='/api/ai/test'){
      syncAccount();
      const source=active,owner=active.profile?.id,epoch=source.epoch,connection=connections.current();
-     if(input.owner!==undefined&&String(input.owner)!==String(owner))throw new PlatformError('账号已切换');
-     const result=input.url||connection.group(connection.activeId).length>1?await connection.testConnection(input):await connection.test();
-     if(active.profile?.id!==owner||source.epoch!==epoch)throw new PlatformError('账号已切换');
+     const controller=new AbortController(),{signal}=controller;
+     const stale=()=>active.profile?.id!==owner||source.epoch!==epoch;
+     const stopIfStale=()=>{if(stale())controller.abort();};
+     const stop=()=>controller.abort();
+     source.on('state',stopIfStale);
+     res.on('close',stop);
+     let result;
+     try{
+      const draft=Object.keys(input).some(key=>key!=='owner')?input:null;
+      result=draft||connection.group(connection.activeId).length>1?
+       await connection.testConnection(draft,{signal}):await connection.test({signal});
+     }catch(error){
+      if(res.destroyed)return;
+      if(!stale())throw error;
+     }finally{source.off('state',stopIfStale);res.off('close',stop);}
+     if(stale())return json(res,409,{error:'账号已切换，请重新选择连接',code:409});
      return json(res,200,result);
     }
     if(url.pathname==='/api/homework/explanation'){
@@ -457,10 +483,10 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
       case '/api/homework/review-shown':case '/api/homework/review':case '/api/homework/save-retained':
        return json(res,410,{error:'操作已更新，请刷新作业详情',code:410});
       case '/api/homework/retry':result={jobs:await homeworkRunner.retry(String(input.id),{revision:input.revision})};break;
-      case '/api/ai/config':syncAccount();if(input.owner!==undefined&&String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().save(input);onAIConfig(connections.save());break;
+      case '/api/ai/config':syncAccount();result=connections.commit(bank=>bank.save(input),onAIConfig);break;
       case '/api/ai/chat':{syncAccount();const owner=active.profile?.id;if(!owner)throw new PlatformError('请先登录');result=await connections.current().chat(input.messages);if(active.profile?.id!==owner)throw new PlatformError('账号已切换，结果不再显示');break;}
-      case '/api/ai/delete':syncAccount();if(String(input.owner)!==String(active.profile?.id))throw new PlatformError('账号已切换');result=connections.current().remove(String(input.id));onAIConfig(connections.save());break;
-      case '/api/ai/select':syncAccount();result=connections.current().select(input.id);onAIConfig(connections.save());break;
+      case '/api/ai/delete':syncAccount();result=connections.commit(bank=>bank.remove(String(input.id)),onAIConfig);break;
+      case '/api/ai/select':syncAccount();result=connections.commit(bank=>bank.select(input.id),onAIConfig);break;
       case '/api/login/qr':cancelRestore();lastVerifiedOwner=null;selectLoginOrigin(input.rainOrigin);result=await active.qr();break;
       case '/api/logout':
        if(input.owner!==undefined&&(input.owner!==(active.profile?.id||lastVerifiedOwner)||active.epoch!==requestEpoch)){

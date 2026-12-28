@@ -51,7 +51,7 @@
   return {status,detail};
  }
 
- function bind({desktop,toast,showAnimated,dismissAnimated,canPromptUpdate=()=>true}){
+ function bind({desktop,toast,showAnimated,dismissAnimated,canPromptUpdate=()=>true,hasUnsavedConnection=()=>false}){
   const $=id=>document.getElementById(id);
   const toggle=$('automatic-updates'),check=$('check-updates'),release=$('view-release'),access=$('update-access');
   const dialog=$('update-dialog'),input=$('update-token'),form=$('update-form'),error=$('update-access-error');
@@ -62,6 +62,12 @@
   const deferred=new Set();
   const supported=()=>!!state.installation&&typeof desktop.installUpdate==='function'&&typeof desktop.restartForUpdate==='function';
   const readyVersion=()=>supported()&&state.installation.phase==='ready'?state.installation.version:'';
+  let warned=false;
+  function describeRestart(){
+   warned=hasUnsavedConnection();
+   $('update-ready-body').textContent=warned?'API 设置尚未保存，重启后将丢失这些更改。':'重启后即可使用新版本。';
+   restart.textContent=warned?'仍然重启':'立即重启';
+  }
 
   function dismissReady(){
    if(restarting)return;
@@ -79,10 +85,12 @@
    const busy=saving||!canPromptUpdate()||document.querySelector('dialog[open]:not(#update-ready-dialog)');
    if(ready.open){
     if(busy||$('update-ready-version').textContent!==version)dismissAnimated('#update-ready-dialog');
+    else if(warned!==hasUnsavedConnection())describeRestart();
    }else if(!busy&&!document.hidden&&document.hasFocus()&&
      !document.querySelector('[popover]:popover-open:not(#toast-stack)')&&
      !document.activeElement?.matches('textarea,input:not([type=checkbox]),select,[contenteditable=true]')){
     $('update-ready-version').textContent=version;
+    describeRestart();
     showAnimated('#update-ready-dialog');
    }
    promptTimer=setTimeout(checkPrompt,1500);
@@ -177,6 +185,14 @@
   }
   async function restartNow(){
    if(restarting||!readyVersion())return;
+   if(canPromptUpdate()&&hasUnsavedConnection()&&(!ready.open||!warned)){
+    deferred.delete(readyVersion());
+    $('update-ready-version').textContent=readyVersion();
+    describeRestart();
+    if(!ready.open)showAnimated('#update-ready-dialog');
+    syncPrompt();
+    return;
+   }
    restarting=true;
    syncControls();
    let reason;

@@ -47,7 +47,7 @@ async function fixture(initial=snapshot('idle'),overrides={}){
  };
  vm.runInNewContext(script,context);
  context.pojingUpdates.bind({
-  desktop,toast:message=>messages.push(message),canPromptUpdate:()=>!flags.busy,
+  desktop,toast:message=>messages.push(message),canPromptUpdate:()=>!flags.busy,hasUnsavedConnection:()=>!!flags.unsaved,
   showAnimated:selector=>{calls.push(selector);get(selector.slice(1)).open=true;},
   dismissAnimated:selector=>{
    const node=get(selector.slice(1));node.open=false;node.dispatchEvent(new Event('close'));
@@ -113,6 +113,28 @@ test('manual checking while disabled offers a separate install action, and incom
  assert(action.hidden);
  assert.equal(f.get('view-release').hidden,false);
  assert.match(f.get('update-time').textContent,/运行环境/);
+});
+
+test('manual and automatic update restarts warn before discarding unsaved model connection changes',async()=>{
+ const f=await fixture(snapshot('ready'));
+ f.flags.unsaved=true;
+ f.tick();
+ assert(f.ready.open);
+ assert.match(f.get('update-ready-body').textContent,/API 设置尚未保存/);
+ assert.equal(f.get('update-restart').textContent,'仍然重启');
+ f.get('update-later').onclick();
+ await f.get('update-action').onclick();
+ assert(f.ready.open);
+ assert(!f.calls.includes('restart'));
+ f.flags.unsaved=false;
+ f.tick();
+ assert.equal(f.get('update-restart').textContent,'立即重启');
+ assert(!f.get('update-ready-body').textContent.includes('API'));
+ f.flags.unsaved=true;
+ await f.get('update-restart').onclick();
+ assert(!f.calls.includes('restart'));
+ await f.get('update-restart').onclick();
+ assert.equal(f.calls.filter(action=>action==='restart').length,1);
 });
 
 test('queued prompts wait through other dialogs, editing, background windows and active jobs without losing readiness',async()=>{

@@ -292,6 +292,10 @@ function render(next,{reloadAvatar=false}={}){
  }
  state=next;
  if(previousUser!==state.profile?.id){
+ connectionWrite=null;
+ cancelConnectionTest();
+ connectionDelete=null;
+ if($('#connection-delete-dialog').open)dismissAnimated('#connection-delete-dialog');
  checkinResults.clear();checkinNotices.clear();
  profileRequest=null;profileRetryAt=0;lastProfileRead=Date.now();
  homeworkJobsApplied=++homeworkJobsRequest;homeworkScheduledStart=false;
@@ -1348,9 +1352,44 @@ $('#classroom-ai-model').onchange=()=>{const owner=state.profile?.id,course=stat
 $('#classroom-ai-submit').onchange=()=>{const owner=state.profile?.id,course=state.lesson?.classroomId;if(!owner||!course)return;settings.courseAIPolicies=window.pojingAIPolicy.updatePolicy(settings.courseAIPolicies,owner,course,'submit',$('#classroom-ai-submit').value);saveSettings();renderClassroomAI();queueAI();};
 
 function showFormErrors(errors={}){for(const field of ['url','model','key']){const input=$('#ai-form').elements[field],message=$('[data-error-for="'+field+'"]');message.textContent=errors[field]||'';input.setAttribute('aria-invalid',String(!!errors[field]));}}
-$('#ai-form').addEventListener('input',e=>{const message=$('[data-error-for="'+e.target.name+'"]');if(message){message.textContent='';e.target.removeAttribute('aria-invalid');}});
-let connectionModels=[];
+let connectionModels=[],savedConnection=null,connectionWrite=null,connectionTest=null;
 const connectionForm=$('#ai-form'),modelInput=connectionForm.elements.model,modelPlaceholder=modelInput.placeholder;
+let enteredKeyAddress='';
+function cancelConnectionTest(){
+ connectionTest?.abort();
+ connectionTest=null;
+}
+function updateConnectionKeyHint(bindKey=false){
+ const {url,key}=connectionForm.elements;
+ const {modelEndpoint,sameModelEndpoint}=window.pojingForms;
+ key.placeholder=!savedConnection?.hasKey?'输入 API Key':
+  sameModelEndpoint(savedConnection.url,url.value)?'留空保留原密钥':'地址已更改，留空不使用密钥';
+ if(!key.value){enteredKeyAddress='';return true;}
+ if(enteredKeyAddress&&!sameModelEndpoint(enteredKeyAddress,url.value)){
+  key.value='';
+  enteredKeyAddress='';
+  toast('接口地址已更改，已清空刚输入的密钥');
+  return false;
+ }
+ // A key can be entered before the URL. Bind only after completing the field.
+ if(bindKey&&!enteredKeyAddress){
+  try{enteredKeyAddress=modelEndpoint(url.value);}catch{ /* incomplete URL */ }
+ }
+ return true;
+}
+function hasUnsavedConnection(){
+ if(!state.profile)return false;
+ const {name,url,key}=connectionForm.elements;
+ return !!(key.value||modelInput.value||name.value!==(savedConnection?.name||'')||
+  url.value!==(savedConnection?.url||'')||JSON.stringify(connectionModels)!==JSON.stringify(savedConnection?.models||[]));
+}
+connectionForm.addEventListener('input',e=>{
+ cancelConnectionTest();
+ const message=$('[data-error-for="'+e.target.name+'"]');
+ if(message){message.textContent='';e.target.removeAttribute('aria-invalid');}
+ if(e.target.name==='url'||e.target.name==='key')updateConnectionKeyHint(e.target.name==='key');
+});
+connectionForm.elements.url.addEventListener('change',()=>updateConnectionKeyHint(true));
 function renderConnectionModels(){
  modelInput.placeholder=connectionModels.length?'':modelPlaceholder;
  $('#api-model-tags').innerHTML=connectionModels.map((name,index)=>
@@ -1360,6 +1399,7 @@ function renderConnectionModels(){
 $('#api-model-tags').onclick=event=>{
  const button=event.target.closest('[data-remove-model]');
  if(!button)return;
+ cancelConnectionTest();
  connectionModels.splice(Number(button.dataset.removeModel),1);
  renderConnectionModels();
  showFormErrors();
@@ -1384,7 +1424,8 @@ modelInput.onkeydown=event=>{
  addConnectionModel();
 };
 function readConnectionForm(){
- if(!addConnectionModel())return;
+ if(connectionWrite||!state.profile)return;
+ if(!updateConnectionKeyHint(true)||!addConnectionModel())return;
  const values=Object.fromEntries(new FormData(connectionForm));
  delete values.model;
  values.models=[...connectionModels];
@@ -1394,24 +1435,51 @@ function readConnectionForm(){
  if(invalid){connectionForm.elements[invalid].focus();return;}
  return values;
 }
+async function writeConnection(action,values){
+ const owner=state.profile?.id;
+ if(!owner||connectionWrite||values.owner!==owner)return false;
+ cancelConnectionTest();
+ const operation={};
+ connectionWrite=operation;
+ $('#api-account-controls').disabled=true;
+ window.syncSelects?.();
+ try{
+  const data=await api('/ai/'+action,values);
+  if(connectionWrite!==operation||state.profile?.id!==owner)return false;
+  showConnections(data);
+  return true;
+ }catch(error){
+  if(connectionWrite!==operation||state.profile?.id!==owner)return false;
+  if(action==='select')$('#ai-connections').value=savedConnection?.id||'';
+  throw error;
+ }finally{
+  if(connectionWrite===operation){
+   connectionWrite=null;
+   $('#api-account-controls').disabled=!state.profile;
+   window.syncSelects?.();
+  }
+ }
+}
 connectionForm.onsubmit=task(async e=>{
  e.preventDefault();
  const values=readConnectionForm();
- if(!values)return;
- const data=await api('/ai/config',values);
- if(state.profile?.id!==values.owner)return;
- showConnections(data);
- toast('连接已保存');
+ if(values&&await writeConnection('config',values))toast('连接已保存');
 });
 $('#ai-test').onclick=task(async()=>{
  const values=readConnectionForm();
- if(!values)return;
- const result=await api('/ai/test',values);
- if(state.profile?.id!==values.owner)return;
- if(result.connected){toast('全部 '+result.models.length+' 个模型连接成功');return;}
- const failures=result.models.filter(model=>!model.connected);
- const summary=failures.length===result.models.length?'连接测试失败，所有模型均未通过':'部分模型连接失败';
- toast(summary+'：'+failures.map(model=>model.model+'（'+model.error+'）').join('、'));
+ if(!values||connectionTest)return;
+ const operation=new AbortController();
+ connectionTest=operation;
+ try{
+  const result=await api('/ai/test',values,{signal:operation.signal});
+  if(connectionTest!==operation||state.profile?.id!==values.owner)return;
+  if(result.connected){toast('全部 '+result.models.length+' 个模型连接成功');return;}
+  const failures=result.models.filter(model=>!model.connected);
+  const summary=failures.length===result.models.length?'连接测试失败，所有模型均未通过':'部分模型连接失败';
+  toast(summary+'：'+failures.map(model=>model.model+'（'+model.error+'）').join('、'));
+ }catch(error){
+  if(connectionTest===operation&&state.profile?.id===values.owner)throw error;
+ }finally{if(connectionTest===operation)connectionTest=null;}
 });
 
 const runtimeInfo=window.pojingDesktop?.runtimeInfo;
@@ -1419,9 +1487,11 @@ if(runtimeInfo?.version)$('#about-version').textContent=runtimeInfo.version;
 
 let connectionData={connections:[]};
 function editConnection(connection){
+ cancelConnectionTest();
+ savedConnection=connection||null;
  connectionForm.reset();
  for(const name of ['id','name','url'])connectionForm.elements[name].value=connection?.[name]||'';
- connectionForm.elements.key.placeholder=connection?.hasKey?'留空保留原密钥':'输入 API Key';
+ updateConnectionKeyHint();
  connectionModels=[...(connection?.models||[])];
  renderConnectionModels();
  showFormErrors();
@@ -1435,7 +1505,7 @@ function showConnections(data){
  renderCoursePolicies();
  renderClassroomAI();
  connectionSignature=JSON.stringify([state.profile?.id,data]);
- $('#api-account-controls').disabled=!state.profile;
+ $('#api-account-controls').disabled=!state.profile||!!connectionWrite;
  $('#api-account-hint').classList.toggle('hidden',!!state.profile);
  aiReady=!!data.configured;
  if(state.lesson){renderProblems();queueAI();}
@@ -1450,10 +1520,10 @@ function showConnections(data){
 }
 $('#ai-connections').onchange=task(async e=>{
  if(!e.target.value)return;
- const owner=state.profile?.id,data=await api('/ai/select',{id:e.target.value});
- if(owner===state.profile?.id)showConnections(data);
+ await writeConnection('select',{owner:state.profile?.id,id:e.target.value});
 });
 $('#ai-new').onclick=()=>{
+ if(connectionWrite||!state.profile)return;
  $('#ai-connections').value='';
  editConnection();
  window.syncSelects?.();
@@ -1505,7 +1575,7 @@ const dialogTransitions=window.pojingMotion.createDialogLifecycle({
 });
 function showAnimated(id,options){return dialogTransitions.show($(id),options);}
 function dismissAnimated(id,after){return dialogTransitions.dismiss($(id),after);}
-if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate});
+if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate,hasUnsavedConnection});
 $('#api-help').onclick=()=>showAnimated('#api-help-dialog');
 $('#api-help-close').onclick=()=>dismissAnimated('#api-help-dialog');
 $('#api-help-dialog').addEventListener('cancel',event=>{event.preventDefault();dismissAnimated('#api-help-dialog');});
@@ -3238,7 +3308,7 @@ $('#chat-form').onsubmit=async e=>{e.preventDefault();if(chatState.busy||chatAtt
    renderChat();
    const saved=await saveChats().catch(()=>false);
    if(saved&&currentChatSession(session)&&first&&!reply.error&&reply.completedAt&&!controller.signal.aborted&&(reply.content||reply.images.length)){
-    api('/ai/chat-title',{question:text||'分析附件 '+thread.messages[0].attachments[0]?.name,connectionId:thread.connectionId}).then(data=>{
+    api('/ai/chat-title',{owner,question:text||'分析附件 '+thread.messages[0].attachments[0]?.name,connectionId:thread.connectionId}).then(data=>{
      if(currentChatSession(session)&&chatState.threads.includes(thread)){
       thread.title=data.title||thread.title;
       renderChat();
@@ -3278,7 +3348,7 @@ $('#chat-capture-slide').onclick=task(()=>addChatAttachments(async append=>{
  append({name:'课件第 '+(slideIndex+1)+' 页.png',kind:'image',data:image.data});
 }));
 function canPromptUpdate(){
- return updateCanPrompt&&!loggingOut&&!state.lesson&&!enteringRoom&&!leavingLesson&&!slideDownloading&&!speechUI.isBusy()&&
+ return updateCanPrompt&&!connectionWrite&&!connectionTest&&!loggingOut&&!state.lesson&&!enteringRoom&&!leavingLesson&&!slideDownloading&&!speechUI.isBusy()&&
   !chatState.busy&&!chatState.loading&&!chatAttaching&&!chatComposing&&
   !homeworkScheduledStart&&!homeworkOpening&&!pendingPlanRequests&&$('#official-page').classList.contains('hidden')&&
   !homeworkJobs.some(job=>activeHomeworkStates.has(job.status)||job.reviewPending||
@@ -3316,7 +3386,11 @@ $('#ai-delete').onclick=()=>{
 $('#connection-delete-cancel').onclick=()=>dismissAnimated('#connection-delete-dialog');
 $('#connection-delete-dialog').addEventListener('cancel',e=>{e.preventDefault();dismissAnimated('#connection-delete-dialog');});
 window.pojingMotion.attachOutsideDismiss($('#connection-delete-dialog'),()=>dismissAnimated('#connection-delete-dialog'));
-$('#connection-delete-confirm').onclick=task(async()=>{if(!connectionDelete||connectionDelete.owner!==state.profile?.id){await dismissAnimated('#connection-delete-dialog');return;}const data=await api('/ai/delete',connectionDelete);showConnections(data);connectionDelete=null;await dismissAnimated('#connection-delete-dialog');});
+$('#connection-delete-confirm').onclick=task(async()=>{
+ const pending=connectionDelete;
+ if(pending&&pending.owner===state.profile?.id)await writeConnection('delete',pending);
+ if(connectionDelete===pending){connectionDelete=null;await dismissAnimated('#connection-delete-dialog');}
+});
 $('#chat-file-input').accept=window.pojingChatFiles.accept;
 
 const notificationsPanel=$('#notifications-panel');
