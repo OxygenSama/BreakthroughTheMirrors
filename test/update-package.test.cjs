@@ -77,11 +77,15 @@ test('runtime fingerprint changes only with runtime, native or production depend
 });
 
 test('packaging selects only audited application files and omits tests and publishing tools', () => {
-  const files = new Map(['package.json','server.cjs','electron/main.cjs','electron/preload.cjs',
+  const files = new Map(['LICENSE','package.json','server.cjs','electron/main.cjs','electron/preload.cjs',
     'public/index.html','public/app.js','lib/update-key.cjs','scripts/publisher.cjs','test/fixture.cjs',
+    'docs/logo.png','docs/wechat-tip.png','docs/使用说明.md','README.md',
     'electron/vault.exe','native/Vault.cs','profile.enc','electron/prepare-runtime.cjs','electron/launch.cjs']
     .map(name => [name, Buffer.from(name)]));
-  assert.deepEqual([...appFiles(files).keys()], [...files.keys()].slice(0, 7));
+  assert.deepEqual([...appFiles(files).keys()], [...files.keys()].slice(0, 8));
+  const noLicense=new Map(files);
+  noLicense.delete('LICENSE');
+  assert.throws(() => appFiles(noLicense), /资源不完整/);
   files.delete('electron/main.cjs');
   assert.throws(() => appFiles(files), /资源不完整/);
 });

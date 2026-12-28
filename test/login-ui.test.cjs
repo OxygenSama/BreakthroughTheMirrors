@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
 test('declining the first notice never grants consent on the next launch',async()=>{
  let opened=0,started=0;
- const context={window:{pojingDesktop:{}},showAnimated:()=>opened++,start:async()=>started++,localStorage:{getItem:()=>null}};vm.createContext(context);
+ const context={window:{pojingDesktop:{}},licenseLoaded:Promise.resolve(),licenseReady:true,showAnimated:()=>opened++,start:async()=>started++,localStorage:{getItem:()=>null}};vm.createContext(context);
  vm.runInContext(source.slice(source.indexOf('async function onboard('),source.indexOf("$('#notice-dialog').addEventListener")),context);
  await context.onboard({noticeAccepted:false});await context.onboard({noticeAccepted:false});await context.onboard({noticeAccepted:'false'});
  assert.equal(opened,3);assert.equal(started,0);

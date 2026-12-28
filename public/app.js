@@ -1147,9 +1147,13 @@ $('#allow-retry').onchange=()=>{settings.overtime=$('#allow-retry').checked;save
 
 scheduleAutoRefresh(30000,()=>state.profile&&refresh(),error=>toast(error.message));
 async function start(){
- const boot=await fetch('/api/bootstrap').then(r=>r.json());
+ const response=await fetch('/api/bootstrap');
+ if(!response.ok)throw Error('无法连接本地服务，请重新启动破镜。');
+ const boot=await response.json();
+ if(!boot?.token)throw Error('无法初始化本地服务，请重新启动破镜。');
  key=boot.token;
  render(boot);
+ saveSettings();
  const events=new EventSource('/api/events?key='+encodeURIComponent(key));
  events.addEventListener('speech-deployment',e=>speechUI.sync(JSON.parse(e.data)));
  let progressTimer;
@@ -1177,13 +1181,32 @@ async function start(){
   renderRoomConnection('reconnecting');
  };
  updateCanPrompt=true;
+ if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate,hasUnsavedConnection});
 }
 let legacySettings={};try{legacySettings=JSON.parse(localStorage.getItem('pojing-settings')||'{}');}catch{}
 let settings=window.pojingSettings.mergeSettings(legacySettings,window.pojingDesktop?.initialSettings);
 if(!settings.automation){settings.checkin='off';settings.automation=true;}
 window.pojingDesktop?.onSettingsError?.(()=>toast('保存设置失败，请检查文件占用。'));
 
-function saveSettings(){applyAppearance();if(window.pojingDesktop?.saveUserSettings)window.pojingDesktop.saveUserSettings(settings).catch(error=>toast('设置保存失败：'+error.message));else localStorage.setItem('pojing-settings',JSON.stringify(settings));$('#follow').checked=!!settings.followTeacher;$('#auto-checkin').checked=settings.checkin!=='off';$('#delayed-checkin').checked=settings.delayedCheckin;$('#allow-retry').checked=!!settings.overtime;$('#course-ai-controls').disabled=!state.profile;window.syncSelects?.();}
+function renderSettings(){
+ applyAppearance();
+ $('#follow').checked=!!settings.followTeacher;
+ $('#auto-checkin').checked=settings.checkin!=='off';
+ $('#delayed-checkin').checked=settings.delayedCheckin;
+ $('#allow-retry').checked=!!settings.overtime;
+ $('#course-ai-controls').disabled=!state.profile;
+ window.syncSelects?.();
+}
+function saveSettings(){
+ renderSettings();
+ if(!key)return;
+ if(window.pojingDesktop?.saveUserSettings){
+  window.pojingDesktop.saveUserSettings(settings).catch(error=>toast('设置保存失败：'+error.message));
+ }else{
+  try{localStorage.setItem('pojing-settings',JSON.stringify(settings));}
+  catch{toast('无法在浏览器中保存设置。');}
+ }
+}
 const appearanceMedia=matchMedia('(prefers-color-scheme: dark)');
 // Controls inherit interpolated colors. Starting their hover transition again
 // on every palette frame makes the field lag behind the label.
@@ -1258,7 +1281,7 @@ for(const button of themeSwatches)button.onclick=()=>{
  settings.themeColor=button.dataset.themeColor;
  saveSettings();
 };
-saveSettings();$('#advanced').onclick=()=>tab('settings');
+renderSettings();$('#advanced').onclick=()=>tab('settings');
 // Start after desktop preferences are applied.
 
 
@@ -1537,7 +1560,8 @@ async function initDesktop(){
  const p=await window.pojingDesktop.preferences();
  const folder=$('#slide-folder-path');
  const showFolder=async choose=>{folder.textContent=await window.pojingDesktop.slideDownloadFolder(choose);folder.title=folder.textContent;};
- await showFolder(false);
+ try{await showFolder(false);}
+ catch{folder.textContent='暂时无法读取课件保存位置';}
  $('#slide-folder-setting').classList.remove('hidden');
  let choosingFolder=false;
  $('#slide-folder-choose').onclick=async()=>{
@@ -1548,7 +1572,7 @@ async function initDesktop(){
  };
  systemDark=p.systemDark;
  window.pojingDesktop.onSystemTheme(dark=>{systemDark=dark;if(settings.appearance==='system')applyAppearance();});
- saveSettings();
+ applyAppearance();
  const startup=$('#startup-setting'),autoLogin=$('#autologin-setting'),closeAction=$('#close-action');
  startup.disabled=!p.canSetStartup;
  startup.checked=p.canSetStartup&&p.startup;
@@ -1556,14 +1580,18 @@ async function initDesktop(){
  autoLogin.checked=p.autoLogin;
  closeAction.value=p.closeAction||'minimize';
  window.syncSelects?.();
- const save=task(()=>window.pojingDesktop.savePreferences({
-  startup:startup.disabled?undefined:startup.checked,autoLogin:autoLogin.checked,closeAction:closeAction.value
- }));
- startup.onchange=autoLogin.onchange=closeAction.onchange=save;
+ startup.onchange=task(async()=>{
+  if(startup.disabled)return;
+  startup.disabled=true;
+  try{await window.pojingDesktop.savePreferences({startup:startup.checked});}
+  catch{startup.checked=!startup.checked;toast('无法修改开机启动，请检查系统启动项。');}
+  finally{startup.disabled=false;}
+ });
+ autoLogin.onchange=task(()=>window.pojingDesktop.savePreferences({autoLogin:autoLogin.checked}));
+ closeAction.onchange=task(()=>window.pojingDesktop.savePreferences({closeAction:closeAction.value}));
  return p;
 }
 let updateCanPrompt=false;
-window.pojingApplicationReady=initDesktop().then(onboard).then(()=>true).catch(e=>{toast('启动失败：'+e.message);return false;});
 
 $('#login-dialog').addEventListener('cancel',e=>{e.preventDefault();animateDialogClose();});$('#login-dialog form[method="dialog"]').onsubmit=e=>{e.preventDefault();animateDialogClose();};
 
@@ -1576,7 +1604,6 @@ const dialogTransitions=window.pojingMotion.createDialogLifecycle({
 });
 function showAnimated(id,options){return dialogTransitions.show($(id),options);}
 function dismissAnimated(id,after){return dialogTransitions.dismiss($(id),after);}
-if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate,hasUnsavedConnection});
 $('#api-help').onclick=()=>showAnimated('#api-help-dialog');
 $('#api-help-close').onclick=()=>dismissAnimated('#api-help-dialog');
 $('#api-help-dialog').addEventListener('cancel',event=>{event.preventDefault();dismissAnimated('#api-help-dialog');});
@@ -1620,19 +1647,103 @@ async function expiredSession(){
 }
 
 
-const noticeHtml=window.pojingNotice.html;
-$$('.notice-copy').forEach(node=>{node.innerHTML=noticeHtml;node.querySelectorAll('[data-terms]').forEach(link=>link.onclick=event=>{if(window.pojingDesktop?.openTerms){event.preventDefault();window.pojingDesktop.openTerms(link.dataset.terms).catch(error=>toast(error.message));}});});
+const terms=window.pojingNotice;
+const consentKey='pojing-notice-accepted',consentVersion=terms.version+':'+terms.licenseVersion;
+const noticeDialog=$('#notice-dialog'),noticeAccept=$('#notice-accept'),noticeExit=$('#notice-exit');
+const noticeLicense=$('#notice-license-copy'),noticeRetry=$('#notice-retry'),noticeError=$('#notice-error');
+let licenseReady=false,readingLicense=false,acceptingNotice=false;
+function renderLicense(node,text){
+ // Let a long project address wrap at a path boundary without changing the copied text.
+ const path=text.match(/https:\/\/[^\s]+\/(?=[^/\s]+(?:\s|$))/);
+ if(!path){node.textContent=text;return;}
+ const split=path.index+path[0].length;
+ node.replaceChildren(text.slice(0,split),document.createElement('wbr'),text.slice(split));
+}
+async function loadLicense(){
+ if(readingLicense||licenseReady)return;
+ readingLicense=true;
+ const copy=$('#license-copy');
+ noticeRetry.hidden=true;
+ noticeLicense.setAttribute('aria-busy','true');
+ noticeLicense.textContent='正在读取软件许可协议…';
+ try{
+  const response=await fetch('/license.txt',{mode:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});
+  if(!response.ok)throw new Error();
+  const text=await response.text();
+  if(text.split('\n',1)[0].trim()!=='破镜非商业软件许可协议 '+terms.licenseVersion||!text.trimEnd().endsWith('本协议不限制法律规定不得排除的权利或责任。'))throw new Error();
+  renderLicense(copy,text);
+  renderLicense(noticeLicense,text);
+  licenseReady=true;
+  noticeAccept.disabled=false;
+ }catch{
+  copy.textContent=noticeLicense.textContent='未能读取完整的软件许可协议，请重新读取或检查安装文件。';
+  noticeRetry.hidden=false;
+ }finally{
+  readingLicense=false;
+  noticeLicense.setAttribute('aria-busy','false');
+  copy.closest('details').hidden=false;
+ }
+}
+noticeRetry.onclick=async()=>{
+ await loadLicense();
+ if(noticeDialog.open)(licenseReady?noticeLicense:noticeRetry).focus({preventScroll:true});
+};
+const noticeHtml=terms.html;
+$$('.notice-copy').forEach(node=>{
+ node.innerHTML=noticeHtml;
+ node.querySelectorAll('[data-terms]').forEach(link=>link.onclick=event=>{
+  if(window.pojingDesktop?.openTerms){
+   event.preventDefault();
+   window.pojingDesktop.openTerms(link.dataset.terms).catch(error=>toast(error.message));
+  }
+ });
+});
+const licenseLoaded=loadLicense();
 async function onboard(preferences){
- const accepted=preferences?.noticeAccepted===true||!window.pojingDesktop&&(Number(localStorage.getItem('pojing-notice-accepted'))>0||localStorage.getItem('pojing-notice-accepted')==='true');
- if(!accepted){showAnimated('#notice-dialog');return;}
+ let accepted=preferences?.noticeAccepted===true;
+ if(!window.pojingDesktop){
+  try{accepted=localStorage.getItem(consentKey)===consentVersion;}catch{accepted=false;}
+ }
+ if(!accepted){
+  showAnimated('#notice-dialog');
+  await licenseLoaded;
+  return licenseReady;
+ }
  await start();
+ return true;
 }
 $('#notice-dialog').addEventListener('cancel',e=>e.preventDefault());
-$('#notice-dialog').addEventListener('keydown',event=>{
+noticeDialog.addEventListener('keydown',event=>{
  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a')event.preventDefault();
 });
-$('#notice-exit').onclick=()=>window.pojingDesktop?window.pojingDesktop.control('quit'):window.close();
-$('#notice-accept').onclick=task(async()=>{if(window.pojingDesktop)await window.pojingDesktop.acceptNotice();else localStorage.setItem('pojing-notice-accepted',String(window.pojingNotice.version));await dismissAnimated('#notice-dialog');await start();if(!state.profile&&!state.sessionRestore?.pending)showLogin();});
+noticeExit.onclick=()=>window.pojingDesktop?window.pojingDesktop.control('quit'):window.close();
+noticeAccept.onclick=async()=>{
+ if(!noticeDialog.open||!licenseReady||acceptingNotice)return;
+ acceptingNotice=true;
+ noticeAccept.disabled=noticeExit.disabled=true;
+ noticeError.hidden=true;
+ try{
+  if(window.pojingDesktop){
+   const result=await window.pojingDesktop.acceptNotice(terms.version,terms.licenseVersion);
+   if(result?.accepted!==true)throw new Error();
+  }else localStorage.setItem(consentKey,consentVersion);
+ }catch{
+  noticeError.textContent='无法保存同意记录，请检查本机存储权限后重试。';
+  noticeError.hidden=false;
+  acceptingNotice=false;
+  noticeAccept.disabled=noticeExit.disabled=false;
+  return;
+ }
+ await dismissAnimated('#notice-dialog');
+ try{
+  await start();
+  if(!state.profile&&!state.sessionRestore?.pending)showLogin();
+ }catch(error){toast('启动失败：'+error.message);}
+};
+window.pojingApplicationReady=initDesktop().catch(()=>{
+ toast('暂时无法读取本机偏好设置');
+ return {noticeAccepted:false};
+}).then(onboard).catch(e=>{toast('启动失败：'+e.message);return false;});
 let courseCache=[],courseRequest=null,courseStatus='loading',lastCoursesRead=0,courseRetries=0,courseRetryTimer,courseRetryAt=0;
 function resetCourseLoading(){
  clearTimeout(courseRetryTimer);

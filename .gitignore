@@ -1,9 +1,12 @@
-# Source, release instructions and licensed assets are the only tracked inputs.
+# Source, user documentation and licensed assets are the only tracked inputs.
 /*
 !/.gitignore
 !/.gitattributes
+!/LICENSE
 !/README.md
-!/GitHub发布.md
+!/docs/
+/docs/*
+!/docs/使用说明.md
 !/package.json
 !/package-lock.json
 !/server.cjs
@@ -51,6 +54,11 @@
 *.wav
 *.mp4
 *.png
+!/docs/logo.png
+!/docs/classroom.png
+!/docs/homework.png
+!/docs/ai-chat.png
+!/docs/wechat-tip.png
 *.jpg
 *.webp
 *.pdf

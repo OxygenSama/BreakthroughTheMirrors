@@ -4,18 +4,19 @@ const {createServer}=require('../server.cjs');
 const {createLogger}=require('../lib/logger.cjs'),notice=require('../public/notice.js');
 const {initialWindowBounds,fitWindowBounds}=require('./window-layout.cjs');
 const {createSettingsStore,desktopPreferences}=require('../lib/settings-store.cjs');
+const {createStartup}=require('./startup.cjs');
 const {canvasColor,createGlassController}=require('./glass.cjs');
 const packaged=app.isPackaged&&app.getAppPath().endsWith('.asar');
-// Running an extracted ZIP must not claim a previous installation's shortcuts.
+// Only the installed build may manage a Windows login item.
 const installed=packaged&&!fs.existsSync(path.join(process.resourcesPath,'portable'));
 module.exports = function startDesktop({settingsDirectory, updateStore, boot}) {
 let local,window,tray,updates,glassController,official,log,settingsStore,rememberWindowSize,officialCookie="",quitting=false,homeworkPowerBlocker=null;
 function readSystemDark(){try{return /AppsUseLightTheme\s+REG_DWORD\s+0x0/.test(require('node:child_process').execFileSync('reg.exe',['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize','/v','AppsUseLightTheme'],{encoding:'utf8',windowsHide:true}));}catch{return nativeTheme.shouldUseDarkColors;}}
 function restoreWindow(){window?.setSkipTaskbar(false);if(window?.isMinimized())window.restore();window?.show();window?.focus();}
 function sendToTray(){window?.setSkipTaskbar(true);window?.hide();}
-let desktopLoaded=false;
+let desktopLoaded=false,activated=false;
 const quitGuard=require('./quit-guard.cjs').createQuitGuard({
- getWindow:()=>desktopLoaded?window:null,
+ getWindow:()=>desktopLoaded&&activated?window:null,
  quit:()=>app.quit(),
  async confirmDiscard(target){
   restoreWindow();
@@ -36,6 +37,7 @@ app.whenReady().then(async()=>{
  settingsStore=createSettingsStore({directory:settingsDirectory,onError:error=>{log.error(error);window?.webContents.send('settings-save-error');},legacyDesktopFiles});
  require('../lib/credential-migration.cjs').migrateCredentials(settingsDirectory,storageRoots);
  let desktopPrefs=settingsStore.desktop;
+ activated=desktopPreferences(desktopPrefs,{}).noticeAccepted;
  const {version,releaseChannel}=require('../package.json');
  ipcMain.on('runtime-info',event=>{event.returnValue={updates:true,version,preview:releaseChannel==='preview'};});
  ipcMain.on('initial-user-settings',event=>{event.returnValue=settingsStore.ui;});
@@ -46,15 +48,27 @@ app.whenReady().then(async()=>{
   }
   return settingsStore.setUI(value);
  });
- ipcMain.handle('notice-accept',()=>{desktopPrefs.noticeAccepted=true;desktopPrefs.noticeVersion=notice.version;log.write('notice.accept',{notice_version:notice.version});settingsStore.setDesktop(desktopPrefs);settingsStore.flush();return {accepted:true};});
- function applyStartup(){
-  if(installed)app.setLoginItemSettings({name:'破镜',openAtLogin:desktopPrefs.startup,path:process.execPath,args:['--autostart']});
- }
- applyStartup();
- ipcMain.handle('desktop-preferences',()=>desktopPreferences(desktopPrefs,{canSetStartup:installed,systemDark:readSystemDark()}));
+ ipcMain.handle('notice-accept',(event,noticeVersion,licenseVersion)=>{
+  const frame=event.senderFrame;
+  if(!window||event.sender!==window.webContents||!frame||frame!==window.webContents.mainFrame||
+     frame.parent||new URL(frame.url).origin!==origin)throw Error('请在主窗口确认协议。');
+  desktopPrefs=settingsStore.acceptNotice(noticeVersion,licenseVersion);
+  if(!activated){
+   local.activate();
+   activated=true;
+   if(desktopLoaded)updates?.start();
+  }
+  log.write('notice.accept',{notice_version:notice.version});
+  return {accepted:true};
+ });
+ const startup=createStartup({app,installed,execPath:process.execPath});
+ ipcMain.handle('desktop-preferences',()=>{
+  const enabled=startup.read();
+  return desktopPreferences({...desktopPrefs,startup:enabled},{canSetStartup:enabled!==null,systemDark:readSystemDark()});
+ });
  ipcMain.handle('save-desktop-preferences',(_event,value)=>{
-  const changedStartup=installed&&typeof value.startup==='boolean'&&value.startup!==desktopPrefs.startup;
-  if(changedStartup)desktopPrefs.startup=value.startup;
+  // Older renderers echoed the entire preferences form for unrelated changes.
+  if(installed&&typeof value.startup==='boolean'&&Object.keys(value).length===1)desktopPrefs.startup=startup.set(value.startup);
   if(typeof value.autoLogin==='boolean')desktopPrefs.autoLogin=value.autoLogin;
   if(value.closeAction){
    desktopPrefs.closeAction=value.closeAction==='quit'?'quit':'minimize';
@@ -62,7 +76,6 @@ app.whenReady().then(async()=>{
   }
   settingsStore.setDesktop(desktopPrefs);
   settingsStore.flush();
-  if(changedStartup)applyStartup();
  });
  ipcMain.handle('window-appearance',(_event,value)=>glassController.update(value));
  ipcMain.handle('window-control',(_event,action)=>{
@@ -82,6 +95,7 @@ app.whenReady().then(async()=>{
   window.setFullScreen(enabled);
  });
  ipcMain.handle('confirm-window-close',(_event,action)=>{
+  if(!activated)return app.quit();
   desktopPrefs.closeAction=action==='quit'?'quit':'minimize';
   desktopPrefs.closePromptSeen=true;
   settingsStore.setDesktop(desktopPrefs);
@@ -145,14 +159,13 @@ app.whenReady().then(async()=>{
  const speech=require('../lib/speech.cjs').createSpeech({decodeAudio:require('./audio-decoder.cjs').decodeAudio,directory:path.join(settingsDirectory,'speech-runtime'),cache:{scope:()=>local?.state().profile?.id||'',get:key=>speechCache[key],set:(key,text)=>{speechCache[key]=text;vault.save(speechCacheFile,speechCache);}}});
  const persistHomework=jobs=>{vault.save(homeworkFile,jobs);const owner=local?.state().profile?.id,needed=jobs.some(j=>j.owner===owner&&['starting','preparing','answering','saving','waiting','submitting'].includes(j.status));if(needed&&homeworkPowerBlocker===null)homeworkPowerBlocker=powerSaveBlocker.start('prevent-app-suspension');if(!needed&&homeworkPowerBlocker!==null){powerSaveBlocker.stop(homeworkPowerBlocker);homeworkPowerBlocker=null;}};
  const desktopFetch=(url,options)=>require('electron').net.fetch(String(url),options);
- local=createServer({log,accountAvatar,slideFetch:desktopFetch,publicSourceFetch:desktopFetch,
+ local=createServer({deferActivation:!activated,log,accountAvatar,slideFetch:desktopFetch,publicSourceFetch:desktopFetch,
   classroomSearch:(query,options)=>require('../lib/web-search.cjs').search(query,{...options,fetcher:desktopFetch}),
   getOfficialExamSession:(course,exam)=>official?.activeExamSession(course,exam),getOfficialCookie:origin=>require('./official.cjs').readOfficialCookie(origin),chatHistory:require('../lib/chat-history.cjs').createChatHistory({directory:path.join(settingsDirectory,'chat-history'),vault}),observedExams:vault.load(observedExamFile)||[],onObservedExams:value=>vault.save(observedExamFile,value),getAutomationSettings:()=>settingsStore.ui,speech,homeworkJobs:vault.load(homeworkFile)||[],onHomeworkJobs:persistHomework,homeworkDiscovery:vault.load(discoveryFile)||[],onHomeworkDiscovery:value=>vault.save(discoveryFile,value),port:18963,aiConfig:config,aiOwnerId:savedSession?.profile?.id,savedSession:desktopPrefs.autoLogin?savedSession:null,onSession:value=>{officialCookie=value?.cookie||'';if(!value){vault.remove(sessionFile);return official?.clear();}vault.save(sessionFile,value);},onAIConfig:value=>{
  if(!value){vault.remove(file);return;}
  vault.save(file,value);
  }});
  const origin=await local.start();
- const startLink=path.join(app.getPath('appData'),'Microsoft/Windows/Start Menu/Programs/破镜/破镜.lnk');if(installed&&fs.existsSync(startLink))require('electron').shell.writeShortcutLink(startLink,'update',{target:process.execPath,cwd:path.dirname(process.execPath),description:'破镜',appUserModelId:'site.pojing.desktop'});
  const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
  const iconPath=packaged
   ? path.join(process.resourcesPath,'app.asar.unpacked','electron','app.ico')
@@ -166,7 +179,7 @@ app.whenReady().then(async()=>{
   const {powerMonitor,shell}=require('electron');
   updates=require('./updates.cjs').bindUpdates({
    ipcMain,powerMonitor,shell,window,origin,directory:app.getPath('userData'),
-   currentVersion:require('../package.json').version,fetcher:desktopFetch,
+   currentVersion:require('../package.json').version,fetcher:desktopFetch,canUpdate:()=>activated,
    updateStore,restart:validate=>restart({validate,forUpdate:true}),
    onSaveError:()=>window?.webContents.send('settings-save-error'),
   });
@@ -179,7 +192,7 @@ app.whenReady().then(async()=>{
   event.preventDefault();
   window.setFullScreen(false);
  });
- rememberWindowSize=()=>{if(!window||window.isDestroyed())return;const {width,height}=window.getNormalBounds();desktopPrefs.windowSize={width,height};settingsStore.setDesktop({windowSize:desktopPrefs.windowSize});};
+ rememberWindowSize=()=>{if(!activated||!window||window.isDestroyed())return;const {width,height}=window.getNormalBounds();desktopPrefs.windowSize={width,height};settingsStore.setDesktop({windowSize:desktopPrefs.windowSize});};
  window.on('resized',rememberWindowSize);
 
  let windowDisplayId=display.id,lastWindowBounds=window.getBounds(),displayFitTimer;
@@ -225,7 +238,13 @@ app.whenReady().then(async()=>{
   {type:'separator'},{label:'退出破镜',click:()=>app.quit()}
  ])});
  tray.on('double-click',restoreWindow);tray.on('click',restoreWindow);
- window.on('close',event=>{if(quitting)return;event.preventDefault();if(!desktopPrefs.closePromptSeen){window.webContents.send('close-requested');return;}if(desktopPrefs.closeAction==='minimize')sendToTray();else app.quit();});
+ window.on('close',event=>{
+  if(quitting)return;
+  event.preventDefault();
+  if(!activated)return app.quit();
+  if(!desktopPrefs.closePromptSeen){window.webContents.send('close-requested');return;}
+  if(desktopPrefs.closeAction==='minimize')sendToTray();else app.quit();
+ });
  const terms={agreement:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=user_protocol',privacy:'https://www.xuetangx.com/mobile-app/private-url?platform=ykt&key=secret_url'};
  ipcMain.handle('open-terms',(_event,kind)=>{if(!terms[kind])throw Error('链接无效');return require('electron').shell.openExternal(terms[kind]);});
  window.webContents.setWindowOpenHandler(({url})=>{try{const target=new URL(url);if(['https:','http:'].includes(target.protocol)&&!target.username&&!target.password)require('electron').shell.openExternal(target.href).catch(error=>log.error(error));}catch{}return {action:'deny'};});
@@ -239,7 +258,8 @@ app.whenReady().then(async()=>{
   updateStore.healthy();
  }
  desktopLoaded=true;
- updates?.start();log.write('app.ready');if(!process.argv.includes('--autostart')){window.show();window.focus();}window.on('closed',()=>{window=null;app.quit();});
+ if(activated)updates?.start();
+ log.write('app.ready');if(!process.argv.includes('--autostart')){window.show();window.focus();}window.on('closed',()=>{window=null;app.quit();});
 }).catch(error=>{log?.error(error,{source:'startup'});dialog.showErrorBox('破镜启动失败',error.message);app.quit();});
 process.on('uncaughtExceptionMonitor',error=>log?.error(error,{source:'uncaught'}));
 app.on('before-quit',event=>{

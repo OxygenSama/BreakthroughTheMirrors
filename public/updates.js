@@ -93,15 +93,7 @@
   }
   later.onclick=()=>dismiss(ready);
   offerLater.onclick=()=>dismiss(offer);
-  install.onclick=async()=>{
-   if(saving||manual||!offer.open||state.checking||!isInstallable()||
-      part(offer,'version').textContent!==state.available?.version)return;
-   const selected=state.available.version;
-   const dismissed=await dismiss(offer);
-   if(dismissed===false||selected!==state.available?.version)return;
-   if(!canPromptUpdate()){toast('当前任务尚未结束，可稍后在设置里手动更新');return;}
-   if(isInstallable()&&state.available)await run(true);
-  };
+  install.onclick=()=>run(true,offer);
 
   // Only a fresh announcement or a user-initiated search should open an offer.
   // A staged version gets a separate restart prompt, even after a manual install.
@@ -224,19 +216,40 @@
   }
   toggle.onchange=()=>savePreference(toggle);
   automatic.onchange=()=>savePreference(automatic);
-  async function run(install){
+  async function run(install,dialog){
    if(saving||manual||state.checking||installing(state.installation?.phase)||restarting)return;
+   const initial=generation,selected=state.available?.version;
+   if(dialog){
+    if(!dialog.open||!offered||offered!==selected||part(dialog,'version').textContent!==selected||!isInstallable())return;
+    if(!canPromptUpdate()){
+     dismiss(dialog);
+     toast('当前任务尚未结束，可稍后在设置里手动更新');
+     return;
+    }
+   }
+   if(install&&state.retryAt>Date.now()){
+    if(dialog)dismiss(dialog);
+    toast('请在 '+time(state.retryAt)+' 后重试安装');
+    return;
+   }
    manual=true;
    syncControls();
-   const initial=generation,selected=state.available?.version;
    try{
+    if(install){
+     // Keep the fading dialog modal while the request starts. A single
+     // notification covers both this install and any change to future checks.
+     const optedOut=dialog&&notifyAfterClose===dialog&&!state.enabled;
+     if(optedOut)notifyAfterClose=null;
+     if(dialog)dismiss(dialog);
+     toast(optedOut?'将开始自动安装。已关闭自动检查更新，今后可在设置里手动更新':'将开始自动安装');
+    }
     const result=await (install?desktop.installUpdate():desktop.checkUpdates());
     if(initial===generation)render(result);
     const phase=state.installation?.phase;
     if(!state.error&&isInstallable()&&state.available&&(!install||selected!==state.available.version)){
      offered=state.available.version;
      syncPrompt();
-    }else if(phase==='failed')toast(describe(state).detail);
+    }else if(phase==='failed'||install&&phase==='manual'&&!state.error)toast(describe(state).detail);
     else if(phase!=='ready'&&!installing(phase))toast(state.error?errorText(state.error):describe(state).status);
    }catch{toast(install?'暂时无法安装更新':'暂时无法检查更新');}
    finally{manual=false;syncControls();}

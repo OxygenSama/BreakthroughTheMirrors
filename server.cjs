@@ -14,12 +14,9 @@ const {AccountConnections}=require('./lib/account-connections.cjs');
 const {resolvePolicy}=require('./public/ai-policy.js');
 const {classroomQuestions,supportsAI}=require('./public/classroom-questions.js');
 
-function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,aiOwnerId=null,onAIConfig=()=>{},savedSession=null,onSession=()=>{},getOfficialCookie=null,getOfficialExamSession,log=null,getAutomationSettings=()=>null,speech=null,homeworkJobs=[],onHomeworkJobs=()=>{},homeworkDiscovery=[],onHomeworkDiscovery=()=>{},observedExams=[],onObservedExams=()=>{},webSearch=require('./lib/web-search.cjs').search,classroomSearch=webSearch,publicSourceFetch=fetch,slideFetch=fetch,chatHistory=require('./lib/chat-history.cjs').memoryChatHistory(),accountAvatar=require('./lib/account-avatar.cjs').createAccountAvatar()}={}){
- const connections=new AccountConnections(aiConfig,aiOwnerId||savedSession?.profile?.id);let stopping=false;
+function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Platform(),aiConfig=null,aiOwnerId=null,onAIConfig=()=>{},savedSession=null,onSession=()=>{},getOfficialCookie=null,getOfficialExamSession,log=null,getAutomationSettings=()=>null,speech=null,homeworkJobs=[],onHomeworkJobs=()=>{},homeworkDiscovery=[],onHomeworkDiscovery=()=>{},observedExams=[],onObservedExams=()=>{},webSearch=require('./lib/web-search.cjs').search,classroomSearch=webSearch,publicSourceFetch=fetch,slideFetch=fetch,chatHistory=require('./lib/chat-history.cjs').memoryChatHistory(),accountAvatar=require('./lib/account-avatar.cjs').createAccountAvatar()}={}){
+ const connections=new AccountConnections(aiConfig,aiOwnerId||savedSession?.profile?.id);let stopping=false,activated=false;
  const homework=require('./lib/homework.cjs').createHomeworkService({classroomExams:require('./lib/classroom-exams.cjs').createClassroomExams({initial:observedExams,persist:onObservedExams})});
- if(savedSession?.cookie)platform.origin=rainOrigin(savedSession.origin||'https://changjiang.yuketang.cn');
- if(savedSession?.cookie&&Array.isArray(savedSession.checkins))platform.checkins=new Map(savedSession.checkins.filter(x=>x?.owner===savedSession.profile?.id&&/^\d{1,30}$/.test(String(x?.id))&&Date.now()-Number(x.at)<4*60*60*1000).map(x=>[String(x.id),x]));
- if(savedSession?.cookie){for(const item of savedSession.cookie.split(';')){const i=item.indexOf('=');if(i>0)platform.cookies.set(item.slice(0,i).trim(),item.slice(i+1).trim());}}
  const syncAccount=()=>{
   const legacy=connections.legacy;
   if(!connections.activate(active.profile)||!legacy||connections.legacy)return;
@@ -54,10 +51,19 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   return {data};
  }
  const peers=new Set;let origin='',restoreTimer,restoring=false;const sessionRestore={pending:!!savedSession?.cookie};
- if(getOfficialCookie){
-  active.recoverSession=(owner,epoch)=>require('./lib/session-recovery.cjs').recoverFromOfficial({
-   platform:active,owner,epoch,getCookie:getOfficialCookie,isCurrent:()=>!stopping&&lastVerifiedOwner===owner
-  });
+ function configureSession(){
+  if(getOfficialCookie){
+   active.recoverSession=(owner,epoch)=>require('./lib/session-recovery.cjs').recoverFromOfficial({
+    platform:active,owner,epoch,getCookie:getOfficialCookie,isCurrent:()=>!stopping&&lastVerifiedOwner===owner
+   });
+  }
+  if(!savedSession?.cookie)return;
+  active.origin=rainOrigin(savedSession.origin||DEFAULT_ORIGIN);
+  if(Array.isArray(savedSession.checkins))active.checkins=new Map(savedSession.checkins.filter(x=>x?.owner===savedSession.profile?.id&&/^\d{1,30}$/.test(String(x?.id))&&Date.now()-Number(x.at)<4*60*60*1000).map(x=>[String(x.id),x]));
+  for(const item of savedSession.cookie.split(';')){
+   const i=item.indexOf('=');
+   if(i>0)active.cookies.set(item.slice(0,i).trim(),item.slice(i+1).trim());
+  }
  }
  const verifySession=()=>active.checkSession(active.profile?.id||lastVerifiedOwner);
  async function restoreSession(){
@@ -94,7 +100,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  const lessonAI=new WeakMap();
  const classroomSubmitTimers=new Map();
  let streaming=0;
- const canRestart=()=>!mutation&&!active.sessionCheck&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
+ const canRestart=()=>activated&&!mutation&&!active.sessionCheck&&!homeworkWrites.size&&require('./lib/restart-guard.cjs').canRestart({
   lesson:active.lesson,streaming,pendingAnswers:classroomSubmitTimers.size,
   jobs:homeworkRunner.status(),scheduledStart:homeworkRunner.hasScheduledStart(),speech:speechDeployment.status()
  });
@@ -125,6 +131,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  // HTTP snapshots and the event stream can reach a window in either order.
  let stateSequence=0;
  const state=()=>{
+  if(!activated)return {stateSequence:++stateSequence,sessionRestore:{pending:false},profile:null,rainOrigin:DEFAULT_ORIGIN,connection:'offline',lesson:null,ai:connections.status()};
   syncAccount();
   const restore={...sessionRestore};
   const checking=active.sessionCheck;
@@ -136,10 +143,18 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
  };
  const eventFrame=(kind,data)=>`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
  const emit=(kind,data)=>{const payload=eventFrame(kind,data);for(const p of peers)p.write(payload);};
- const speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
-  engine:speech,emit:status=>emit('speech-deployment',status)
- });
- const homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
+ let speechDeployment,homeworkRunner;
+ function initializeAccount(){
+  configureSession();
+  speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
+   engine:speech,emit:status=>emit('speech-deployment',status)
+  });
+  homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
+  active.on('session',persistSession);
+  active.on('state',onState);
+  active.on('notice',onNotice);
+  activated=true;
+ }
  // Classroom frames change the view, not the saved credentials. Platform
  // publishes a session event for verified profiles, cookies and check-ins.
  const onState=()=>{
@@ -243,9 +258,13 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   emit('state',state());
   return entry.operation;
  }
- active.on('session',persistSession);
- active.on('state',onState);
- active.on('notice',onNotice);
+ // The desktop can show the local agreement before loading a session or starting background work.
+ if(!deferActivation)initializeAccount();
+ function activate(){
+  if(activated||stopping||!server.listening)return;
+  initializeAccount();
+  if(savedSession?.cookie)restoreSession().catch(error=>log?.error(error,{source:'server'}));
+ }
  function json(res,status,body){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));}
  const requestLimit=route=>(route.startsWith('/api/ai/chat')?110:route==='/api/ai/solve'?17:2)*1024*1024;
  async function body(req,limit){let size=0,chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw new PlatformError('请求数据过大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new PlatformError('JSON 格式不正确');}}
@@ -254,6 +273,7 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
   if(req.headers.host!==new URL(origin).host||(req.headers.origin&&req.headers.origin!==origin)||req.headers['sec-fetch-site']==='cross-site')return json(res,403,{error:'仅允许本机页面访问'});
   let url;
   try { url=new URL(req.url,origin); } catch { return json(res,400,{error:'请求地址无效'}); }
+  if(!activated&&url.pathname.startsWith('/api/'))return json(res,403,{error:'请先同意使用须知与软件许可协议',code:403});
   const started=Date.now();let failureCode,lessonCounts,searchStatus;
   if(url.pathname.startsWith('/api/'))res.once('finish',()=>log?.write('api.complete',{route:url.pathname,method:req.method,status:res.statusCode,duration_ms:Date.now()-started,code:failureCode,search_status:searchStatus,...lessonCounts}));
   try{
@@ -551,9 +571,10 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
     return res.end(data);
    }
    const files={'/katex.min.js':'../node_modules/katex/dist/katex.min.js','/purify.min.js':'../node_modules/dompurify/dist/purify.min.js','/':'index.html','/app.js':'app.js','/chat-view.js':'chat-view.js','/chat-progress.js':'chat-progress.js','/chat-files.js':'chat-files.js','/settings.js':'settings.js','/updates.js':'updates.js','/speech-deployment.js':'speech-deployment.js','/ai-policy.js':'ai-policy.js','/form-validation.js':'form-validation.js','/notice.js':'notice.js','/ui-motion.js':'ui-motion.js','/homework-paper.js':'homework-paper.js','/acrylic.js':'acrylic.js','/course-pins.js':'course-pins.js','/checkin-schedule.js':'checkin-schedule.js','/classroom-questions.js':'classroom-questions.js','/classroom-messages.js':'classroom-messages.js','/selects.js':'selects.js','/style.css':'style.css','/study.css':'study.css','/conversation.css':'conversation.css'};
-   const file=files[url.pathname];if(!file)return json(res,404,{error:'文件不存在'});
+   const license=url.pathname==='/license.txt';
+   const file=license?'../LICENSE':files[url.pathname];if(!file)return json(res,404,{error:'文件不存在'});
    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-   const type={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[path.extname(file)];
+   const type=license?'text/plain':{'.html':'text/html','.js':'application/javascript','.css':'text/css'}[path.extname(file)];
    const assetsRoot=file.startsWith('../node_modules/')?require('./lib/runtime.cjs').base:ROOT;
    const bytes=await fs.promises.readFile(path.join(assetsRoot,'public',file)).catch(error=>{
     if(error.code==='ENOENT')throw new PlatformError('程序资源缺失，请重新安装破镜',404);
@@ -568,9 +589,28 @@ function createServer({port=DEFAULT_PORT,platform=new Platform(),aiConfig=null,a
    json(res,[401,403,404,429].includes(e.code)?e.code:400,{error:e.message||'操作失败',code:e.code??-1,...(Number.isFinite(e.retryAt)?{retryAt:e.retryAt}:{}),...(e.checkinFailed?{checkinFailed:true}:{}),...(e.unconfirmed?{unconfirmed:true}:{}),...(searchStatus?{searchStatus}:{})});
   }
  });
- server.on('close',()=>{clearTimeout(restoreTimer);for(const timer of classroomSubmitTimers.keys())clearTimeout(timer);classroomSubmitTimers.clear();homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;active.logout();for(const peer of peers)peer.end();});
- async function observeExamUrl(url){const added=await homework.observeExam(active,url);if(added)emit('homework-update',{});return added;}
- return {server,canRestart,observeExamUrl,examSession:(id,activity)=>homeworkRunner.examSession(id,activity),start:async()=>{if(savedSession?.cookie)await restoreSession();return new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});});},state};
+ server.on('close',()=>{
+  if(!activated){stopping=true;return;}
+  clearTimeout(restoreTimer);
+  for(const timer of classroomSubmitTimers.keys())clearTimeout(timer);
+  classroomSubmitTimers.clear();
+  homeworkRunner.close();speechDeployment.close();persistSession();stopping=true;
+  active.logout();
+  for(const peer of peers)peer.end();
+ });
+ async function observeExamUrl(url){
+  if(!activated||stopping)return;
+  const added=await homework.observeExam(active,url);
+  if(added)emit('homework-update',{});
+ }
+ async function start(){
+  if(!deferActivation&&savedSession?.cookie)await restoreSession();
+  return new Promise((resolve,reject)=>{
+   server.once('error',reject);
+   server.listen(port,'127.0.0.1',()=>{origin=`http://127.0.0.1:${server.address().port}`;resolve(origin);});
+  });
+ }
+ return {server,canRestart,observeExamUrl,examSession:(id,activity)=>homeworkRunner?.examSession(id,activity),start,activate,state};
 }
 if(standalone){
  Promise.resolve().then(()=>createServer({port:localPort()}).start()).then(origin=>{

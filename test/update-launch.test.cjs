@@ -18,7 +18,7 @@ test('a signed application starts from ASAR in a separate Windows Electron proce
     const data = fs.readFileSync(path.join(root, name));
     if (!inspect(name, data).length) contents.set(name, data);
   }
-  for (const name of ['package.json','server.cjs','electron/app.ico']) include(name);
+  for (const name of ['LICENSE','package.json','server.cjs','electron/app.ico']) include(name);
   for (const folder of ['lib','electron','public','public/assets/fonts']) {
     const files = fs.readdirSync(path.join(root, folder), {withFileTypes:true});
     for (const file of files) {

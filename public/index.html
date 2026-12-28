@@ -159,7 +159,7 @@
 <h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span class="version-label"><span id="about-version">0.2.252</span><span id="about-preview" hidden>测试版</span></span></div>
+<h2>关于破镜</h2><span class="version-label"><span id="about-version">1.0.0</span><span id="about-preview" hidden>测试版</span></span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -182,135 +182,36 @@
 </div>
 </div>
 <details>
-<summary>使用须知与隐私</summary>
-<div class="notice-copy"></div>
+<summary id="about-notice-title">使用须知与隐私</summary>
+<div class="notice-copy about-scroll" role="region" tabindex="0" aria-labelledby="about-notice-title"></div>
+</details>
+<details hidden>
+<summary id="about-license-title">软件许可协议</summary>
+<div id="license-copy" class="license-copy about-scroll" role="region" tabindex="0" aria-labelledby="about-license-title"></div>
 </details>
 <details>
-<summary>更新历史</summary>
+<summary id="about-history-title">更新历史</summary>
+<div class="about-scroll" role="region" tabindex="0" aria-labelledby="about-history-title">
 <div class="release-entry">
-<div class="release-heading"><h3>0.2.252 测试版</h3></div>
-<p>自动检查和自动更新可以分别设置。只开启检查时，发现新版会先询问是否安装。关闭检查后，仍可在「关于破镜」手动更新。</p>
-<p>默认每天检查一次 GitHub 正式版。开启自动更新后，破镜会在后台下载并校验更新包，重启后生效。</p>
-<p>恢复双栏设置页，雨课堂连接和关于破镜回到右侧。切换模型接口时，原密钥只在请求地址不变时保留。</p>
+<div class="release-heading"><h3>1.0.0</h3><time datetime="2026-12-28">2026-12-28</time></div>
+<h4>课堂</h4>
+<p>开课时可立即签到或延迟一分钟签到。支持将课件下载为 PDF、随堂答题和文字投稿。已收题目可在平台允许时尝试补交。</p>
+<h4>作业</h4>
+<p>接入自己的模型后，可按课程设置新作业的开始时间、预计正确率和交卷方式。支持听力、阅读和纯文字题。登录时已有的作业不会自动开始。</p>
+<h4>AI 问答</h4>
+<p>在课堂中一键添加当前课件页，也可上传图片和文档，结合材料提问。</p>
+<h4>安装与更新</h4>
+<p>新增 Windows 安装向导。支持自动检查更新和后台安装，安装完成后可自行选择重启时间。</p>
 </div>
 <div class="release-entry">
-<div class="release-heading"><h3>0.2.250</h3></div>
-<p>更换接口地址后，测试和保存都不会沿用原密钥。连接保存失败时继续使用原配置，切换账号时停止未完成的连接测试。</p>
+<div class="release-heading"><h3>0.2.0</h3><time datetime="2026-11-04">2026-11-04</time></div>
+<p>新增作业页、未完成作业提醒和课程置顶同步。可查看试卷、生成参考答案，并按课程配置答题和提交。</p>
 </div>
 <div class="release-entry">
-<div class="release-heading"><h3>0.2.249</h3></div>
-<p>老师收题或延长时间时，随堂解析会保留展开状态和阅读位置。切换课堂或账号后，上一堂课的请求不会再阻塞当前课堂。课堂动态只在内容变化时更新。</p>
+<div class="release-heading"><h3>0.1.0</h3><time datetime="2026-11-02">2026-11-02</time></div>
+<p>支持登录雨课堂、查看课程、自动签到和点名提醒。可配置多个模型，按账号保存设置。</p>
 </div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.248</h3></div>
-<p>临近截止时，模型超时、断流或返回不完整会显示具体原因。剩余时间不足以重新生成时，停止重试，已生成的答案仍可保存。</p>
 </div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.247</h3></div>
-<p>小窗口里查看作业时，试卷会居中打开，为题目和提交按钮留出空间。缩小官方课程窗口时，当前题号和已填答案会保留。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.246</h3></div>
-<p>作业遇到临时故障时显示重试倒计时，可取消自动重试。模型要求等待时遵守等待时间，密钥、权限或附件出错时保留手动重试入口。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.245</h3></div>
-<p>后续提问不再重发失败或已停止的消息和附件，已收到的文字仍可查看。接口出错时只显示状态码和本地提示。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.244</h3></div>
-<p>AI 逐段回复时只刷新正在变化的消息。之前选中的文字、代码块的滚动位置和展开的参考来源会保留。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.243</h3></div>
-<p>首次打开 AI 问答即可看到发送箭头。生成过程中，原位置会显示停止按钮。</p>
-<p>长附件名和模型名会在空间不足时缩短显示，悬停可看全名。短窗口保留消息阅读空间，切换显示缩放后侧栏标记仍与当前项对齐。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.242</h3></div>
-<p>联网搜索保留完整中文术语，减少相近概念混淆。只有重复标题或下载说明时，继续查找能支持答案的资料。</p>
-<p>检索结果不足时，AI 会收到换用专业术语或原文名称的提示。指定网站和版本仍优先按原要求核对。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.241</h3></div>
-<p>自动签到会核对发起时的账号。结果待确认时，刷新课堂可同步签到状态，避免重复签到。</p>
-<p>课堂、课件或登录信息读取失败时，忽略异常数据，保留当前课件和已核验的账号。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.240</h3></div>
-<p>合并待办、课堂日志、试卷和小测的进度。补读到旧日期或已有作答记录后，不会自动开始。</p>
-<p>同号换题时分开草稿和 AI 答案。断线或老师换题后，原定的自动提交会取消。</p>
-<p>修复作业接口异常时误判成功、请求跳转后重复发送的问题。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.239</h3></div>
-<p>修复进入课堂后课件、随堂题和时间线停止刷新的问题。</p>
-<p>手动提交和自动作答同时触发时只发送一份答案。切换账号或课堂后，旧请求不会继续发送。</p>
-<p>签到、作答、弹幕和投稿遇到矛盾回执时保留未确认状态，方便核对。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.238</h3></div>
-<p>检查或下载更新时退出，重新打开后会按计划重试。已发现的新版仍可手动安装。</p>
-<p>校准系统时间后，自动更新会按剩余时间安排下一次检查。服务暂时不可用时，会遵守服务器指定的等待时间。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.237</h3></div>
-<p>登录失效时，先核对应用内官方页面的账号。恢复登录后保留编辑中的对话，不会重发上次操作。</p>
-<p>退出登录或取消扫码后，迟到的回复不会再切换账号。课堂刷新时，登录资料没有变化就跳过保存。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.236</h3></div>
-<p>课堂断线时自动重连，连续五次失败后可手动重新连接。保留弹幕草稿，重连时不会补发消息。</p>
-<p>手动答题时取消生成可继续编辑。更新重启会等待作业操作结束，关闭详情不再导致重启一直不可用。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.235</h3></div>
-<p>查询 Python 标准库时，参考链接可直接定位到对应函数。指定版本后只采用与版本相符的文档。</p>
-<p>查找公开文件时优先展示发布单位，区分原文与转载。常规搜索无结果时，可为简短的数理概念补查百科。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.234</h3></div>
-<p>作业截止时间与个人作答倒计时不一致时，按较早的时间提醒和安排交卷。</p>
-<p>试卷发生变化时会暂停重试保存。手动确认提交时仍可查看倒计时或取消定时交卷。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.233</h3></div>
-<p>课堂重连时优先显示老师当前的课件，历史翻页记录不会再切走画面。弹幕跟随当前课件，手选和自动跟随共用一次下载。</p>
-<p>自动开始前再次核对作业的发布时间、编号和作答状态。手动开始后取消同一试卷的自动安排。</p>
-<p>开卷回执不明确时只核对状态，避免重复开卷。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.232</h3></div>
-<p>联网问答可按方法名查阅 MDN 文档，按完整论文标题核对 arXiv 上的作者和首次提交时间。</p>
-<p>同一轮问答中换关键词时会复用已读取的资料，减少重复下载。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.231</h3></div>
-<p>修复 Windows 用户目录含中文时听力转写失败的问题。</p>
-<p>浏览历史对话时不再重复保存整份记录，切换对话更快。</p>
-<p>发送弹幕和文字投稿前会再核对课堂。未收到明确回执时保留草稿，方便你核对。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.230</h3></div>
-<p>自动开始前会复核作业的发布时间、作答状态和最新设置，避免重复开始或接管登录前的作业。</p>
-<p>阅读和听力材料会关联各自的小题，填空题会标明空位。支持常见的 M4A 录音，听力模型可分段续传。</p>
-<p>切换对话时保留各自的文字和附件。退出前检查草稿，正在答题或等待自动开始时推迟更新重启。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.229</h3></div>
-<p>自动更新可在后台安装，完成后再选择重启时间。个性化已移回左栏，界面文字稍微加粗。</p>
-<p>老师开启弹幕后可在随堂互动中发送。网络中断或未收到明确回执时会保留草稿。</p>
-<p>联网问答会核对指定网站、版本与原文链接，减少无关引用。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.228</h3></div>
-<p>支持在「关于破镜」中检查更新和管理更新提醒。</p>
-<p>联网问答会筛选与问题相关的来源。改进高缩放下的文字、按钮和弹窗显示。</p>
-</div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.2.0</h3><time datetime="2026-11-04">2026-11-04</time></div><h4>主要功能改进</h4><p>新增作业页，可查看试卷、生成参考答案。</p><p>支持按课程设置 AI 生成和提交。</p><p>课程置顶与雨课堂同步，支持未完成作业桌面提醒。</p><p>支持覆盖升级，卸载时可保留数据。</p></div>
-<div class="release-entry">
-<div class="release-heading"><h3>0.1.0</h3><time datetime="2026-11-02">2026-11-02</time></div><h4>主要功能</h4><p>扫码或 Cookie 登录，查看雨课堂课程。</p><p>课堂自动签到、点名提醒，AI 答题与多模型连接。</p><p>账号配置隔离、本地设置保存与运行日志。</p></div>
 </details></div></div>
 </div>
 </section>
@@ -382,9 +283,25 @@
 <dialog id="chat-image-dialog" aria-label="查看图片"><div class="dialog-body"><button id="chat-image-close" class="close" aria-label="关闭图片">×</button><img id="chat-image-full" alt="放大的图片" draggable="false"></div></dialog>
 <dialog id="notice-dialog" aria-labelledby="notice-title">
 <div class="dialog-body">
-<h2 id="notice-title" tabindex="-1" autofocus>使用须知与隐私</h2>
-<div class="notice-copy"></div>
-<div class="dialog-actions"><button id="notice-exit" class="secondary">退出软件</button><button id="notice-accept" class="primary">同意并进入</button></div>
+<h2 id="notice-title" tabindex="-1" autofocus><svg viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg>欢迎使用破镜</h2>
+<div class="notice-documents">
+<section class="notice-document">
+<h3 id="notice-privacy-title">使用须知与隐私</h3>
+<div class="notice-copy" role="region" tabindex="0" aria-labelledby="notice-privacy-title"></div>
+</section>
+<section class="notice-document">
+<h3 id="notice-license-title">软件许可协议</h3>
+<div id="notice-license-copy" class="license-copy" role="region" tabindex="0" aria-labelledby="notice-license-title" aria-busy="true">正在读取软件许可协议…</div>
+<button id="notice-retry" type="button" class="secondary" hidden>重新读取</button>
+</section>
+</div>
+<div class="notice-footer">
+<p id="notice-error" role="alert" hidden></p>
+<div class="dialog-actions">
+<button id="notice-exit" type="button" class="secondary">退出软件</button>
+<button id="notice-accept" type="button" class="primary" disabled>同意两项并进入</button>
+</div>
+</div>
 </div></dialog>
 <dialog id="fullscreen-guide" aria-labelledby="fullscreen-guide-title" aria-describedby="fullscreen-guide-instructions">
 <div class="dialog-body">

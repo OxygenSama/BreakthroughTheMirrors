@@ -14,11 +14,11 @@ const root = path.resolve(__dirname, '..');
 function appFiles(contents) {
   const files = new Map();
   for (const [name, bytes] of contents) {
-    if (!/^(?:package\.json|server\.cjs|public\/.+|(?:lib|electron)\/[\w.-]+\.cjs|electron\/app\.ico)$/.test(name)) continue;
+    if (!/^(?:LICENSE|package\.json|server\.cjs|public\/.+|(?:lib|electron)\/[\w.-]+\.cjs|electron\/app\.ico)$/.test(name)) continue;
     if (/^electron\/(?:launch|prepare-runtime)\.cjs$/.test(name)) continue;
     files.set(name, bytes);
   }
-  for (const name of ['package.json','server.cjs','electron/main.cjs','electron/preload.cjs',
+  for (const name of ['LICENSE','package.json','server.cjs','electron/main.cjs','electron/preload.cjs',
     'public/index.html','public/app.js','lib/update-key.cjs']) {
     if (!files.has(name)) throw Error('更新资源不完整');
   }

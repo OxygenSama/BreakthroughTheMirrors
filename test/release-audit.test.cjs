@@ -6,8 +6,18 @@ const { inspect } = require('../scripts/audit-source.cjs');
 const withCredentials = require('./fixtures/credential-url.cjs');
 const inspectText = text => inspect('lib/sample.cjs', Buffer.from(text));
 
+test('release history starts with the current version and dates each public entry', () => {
+  const html = require('node:fs').readFileSync(require.resolve('../public/index.html'), 'utf8');
+  const entries = [...html.matchAll(/<div class="release-heading"><h3>([^<]+)<\/h3>(.*?)<\/div>/g)];
+  assert.equal(entries[0][1], require('../package.json').version);
+  for (const [,version,date] of entries) {
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    assert.match(date, /^<time datetime="(\d{4}-\d{2}-\d{2})">\1<\/time>$/);
+  }
+});
+
 test('source review blocks unexpected paths, binary assets and opaque text', () => {
-  for (const file of ['.env', 'public/payroll.csv', 'lib/backup.json', 'log/session.jsonl',
+  for (const file of ['.env', 'private-publishing.md', 'public/payroll.csv', 'lib/backup.json', 'log/session.jsonl',
     'electron/vault.exe', 'public/assets/fonts/extra.woff2', 'electron/app.ico']) {
     assert.ok(inspect(file, Buffer.from('fixture')).length);
   }

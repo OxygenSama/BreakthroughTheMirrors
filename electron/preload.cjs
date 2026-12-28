@@ -23,7 +23,7 @@ contextBridge.exposeInMainWorld('pojingDesktop',{
  saveUserSettings:value=>ipcRenderer.invoke('save-user-settings',value),
  openCourse:value=>ipcRenderer.invoke('official-open',value),courseBounds:value=>ipcRenderer.invoke('official-bounds',value),showCourse:value=>ipcRenderer.invoke('official-show',value),hideCourse:()=>ipcRenderer.invoke('official-hide'),onSystemTheme:callback=>ipcRenderer.on('system-theme',(_event,dark)=>callback(dark)),
  onCloseRequested:callback=>{ipcRenderer.on('close-requested',callback);return ()=>ipcRenderer.removeListener('close-requested',callback);},
- acceptNotice:()=>ipcRenderer.invoke('notice-accept'),
+ acceptNotice:(noticeVersion,licenseVersion)=>ipcRenderer.invoke('notice-accept',noticeVersion,licenseVersion),
  openTerms:kind=>ipcRenderer.invoke('open-terms',kind),
  confirmClose:action=>ipcRenderer.invoke('confirm-window-close',action),
  appearance:value=>ipcRenderer.invoke('window-appearance',value),

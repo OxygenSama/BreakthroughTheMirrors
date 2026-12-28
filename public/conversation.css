@@ -322,7 +322,8 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 .version-label { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border-panel); border-radius: var(--radius-compact); background: var(--control); color: var(--subtle); font-size: var(--font-small); white-space: nowrap; }
 #about-preview { color: var(--accent-text, var(--ink)); }
 .about-card summary { min-height: 55px; font-size: 15px; border-top: 1px solid var(--border-divider); }
-.about-card > details > .disclosure-content > :last-child { padding-block-end: 16px; }
+.about-card .disclosure-content { display: flow-root; }
+.about-card .about-scroll { max-block-size: clamp(144px,30dvh,240px); margin-block-end: 16px; }
 .connection-card dl { gap: 12px 16px; margin: 0 0 18px; }
 #profile-details dl { column-gap: 24px; }
 @container preferences (width < 45rem) {

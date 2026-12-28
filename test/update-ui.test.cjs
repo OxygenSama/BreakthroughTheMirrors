@@ -51,7 +51,10 @@ async function fixture(initial=snapshot('idle'),overrides={}){
   desktop,toast:message=>messages.push(message),canPromptUpdate:()=>!flags.busy,hasUnsavedConnection:()=>!!flags.unsaved,
   showAnimated:selector=>{calls.push(selector);get(selector.slice(1)).open=true;},
   dismissAnimated:selector=>{
-   const node=get(selector.slice(1));node.open=false;node.dispatchEvent(new Event('close'));
+   const node=get(selector.slice(1));
+   const finish=()=>{node.open=false;node.dispatchEvent(new Event('close'));};
+   if(flags.exit)return flags.exit.then(finish);
+   finish();
   },
  });
  await settle();
@@ -412,4 +415,91 @@ test('a new version appearing during install needs a fresh offer',async()=>{
  assert(f.get('update-offer-dialog').open);
  assert.equal(f.get('update-offer-version').textContent,next.available.version);
  assert.deepEqual(f.calls,['#update-offer-dialog']);
+});
+
+test('explicit installation begins and announces once while the acrylic exit and download are still pending',async()=>{
+ const initial=snapshot('idle',{autoInstall:false}),exit=Promise.withResolvers(),download=Promise.withResolvers();
+ const f=await fixture(initial);
+ f.change(initial,true);
+ f.tick();
+ const offer=f.get('update-offer-dialog'),button=f.get('update-offer-install');
+ assert(offer.open);
+ f.flags.exit=exit.promise;
+ let attempts=0;
+ f.desktop.installUpdate=()=>{attempts++;return download.promise;};
+ const task=button.onclick();
+ assert.equal(attempts,1);
+ assert.deepEqual(f.messages,['将开始自动安装']);
+ assert(button.disabled&&f.get('update-action').disabled&&f.get('check-updates').disabled);
+ await button.onclick();
+ await f.get('update-action').onclick();
+ assert.equal(attempts,1);
+ exit.resolve(true);
+ await settle();
+ assert(!offer.open);
+ f.change(snapshot('downloading',{checking:true}));
+ f.tick();
+ assert.deepEqual(f.messages,['将开始自动安装']);
+ assert(!f.ready.open);
+ download.resolve(snapshot('ready'));
+ f.change(snapshot('ready'));
+ await task;
+ f.tick();
+ assert(f.ready.open);
+ assert.deepEqual(f.messages,['将开始自动安装']);
+});
+
+test('choosing this install and switching future checks off gives a single notification and preserves the preference',async()=>{
+ const initial=snapshot('idle',{autoInstall:false});
+ const f=await fixture(initial,{installUpdate:async()=>snapshot('ready',{enabled:false,autoInstall:false})});
+ f.change(initial,true);
+ f.tick();
+ await setSwitch(f,'update-offer-check',false);
+ await f.get('update-offer-install').onclick();
+ assert(!f.get('update-offer-dialog').open);
+ assert(!f.get('automatic-updates').checked&&f.get('auto-install-updates').disabled);
+ assert.equal(f.messages.length,1);
+ assert.match(f.messages[0],/^将开始自动安装.*已关闭自动检查更新.*可在设置里手动更新/);
+ f.tick();
+ assert(f.ready.open&&!f.get('update-ready-check').checked);
+ assert(!f.get('update-ready-check').disabled);
+});
+
+test('a delayed settings install announces immediately, reports a later failure and can be retried',async()=>{
+ const pending=Promise.withResolvers();
+ const f=await fixture(snapshot('idle',{enabled:false}),{installUpdate:()=>pending.promise});
+ const action=f.get('update-action');
+ const task=action.onclick();
+ assert.deepEqual(f.messages,['将开始自动安装']);
+ assert(action.disabled);
+ await action.onclick();
+ pending.reject(Error('network'));
+ await task;
+ assert.deepEqual(f.messages,['将开始自动安装','暂时无法安装更新']);
+ assert(!action.disabled&&!action.hidden);
+ f.desktop.installUpdate=async()=>snapshot('manual',{installation:{phase:'manual',version,error:'runtime'}});
+ await action.onclick();
+ assert.match(f.messages.at(-1),/运行环境/);
+ assert(!f.get('view-release').hidden);
+});
+
+test('dismissed, busy, outdated and rate-limited offers never announce an installation',async()=>{
+ for(const reason of ['dismissed','busy','outdated','rate-limit']){
+  const initial=snapshot('idle',{autoInstall:false});
+  const f=await fixture(initial);
+  f.change(initial,true);
+  f.tick();
+  if(reason==='dismissed'){
+   const exit=Promise.withResolvers();f.flags.exit=exit.promise;
+   f.get('update-offer-later').onclick();
+   exit.resolve(true);
+  }else if(reason==='busy')f.flags.busy=true;
+  else if(reason==='outdated')f.change(snapshot('idle',{available:{version:'1.0.1'}}),true);
+  else f.change(snapshot('idle',{retryAt:Date.now()+60000}));
+  await f.get('update-offer-install').onclick();
+  assert(!f.calls.includes('install'),reason);
+  assert(!f.messages.some(m=>m.includes('将开始自动安装')),reason);
+  if(reason==='busy')assert.match(f.messages.at(-1),/任务尚未结束/);
+  if(reason==='rate-limit')assert.match(f.messages.at(-1),/后重试安装/);
+ }
 });

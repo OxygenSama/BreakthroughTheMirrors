@@ -434,7 +434,7 @@ function paperOverlay({compact=false,official=true}={}){
   document:{activeElement:input,querySelector:()=>paper.modal||confirm.modal},
   window:{pojingMotion:require('../public/ui-motion.js'),pojingDesktop:{hideCourse:()=>calls.push('hide'),showCourse:()=>calls.push('show')}}
  });
- vm.runInContext(source.slice(source.indexOf('const dialogTransitions='),source.indexOf('if(runtimeInfo?.updates)'))+
+ vm.runInContext(source.slice(source.indexOf('const dialogTransitions='),source.indexOf("$('#api-help').onclick="))+
   source.slice(source.indexOf('const compactPaperWindow='),source.indexOf("for(const dialog of [$('#notification-detail-dialog')")),context);
  return {calls,context,paper,resize(small){media.matches=small;media.resize();}};
 }

@@ -8,7 +8,7 @@ const {checkRelease, RELEASES_URL} = require('../lib/release-check.cjs');
 
 // The official release feed is public, even on profiles migrated from a private build.
 function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory,
-  currentVersion, fetcher, startupDelayMs, updateStore, download, restart, onSaveError = () => {}}) {
+  currentVersion, fetcher, startupDelayMs, updateStore, download, restart, canUpdate = () => true, onSaveError = () => {}}) {
   const file = path.join(directory, 'updates.json');
   let disposed = false;
   const snapshot = state => ({...state, installation:installer?.state() || null});
@@ -42,6 +42,7 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory,
       const frame = event.senderFrame;
       if (!isLive() || event.sender !== window.webContents || frame !== event.sender.mainFrame ||
           !frame || frame.parent || new URL(frame.url).origin !== origin) throw Error('窗口无权访问更新设置');
+      if (name !== 'updates-status' && !canUpdate()) throw Error('请先同意使用须知与软件许可协议。');
       return action(...args);
     });
   }
@@ -59,7 +60,7 @@ function bindUpdates({ipcMain, powerMonitor, shell, window, origin, directory,
   powerMonitor.on('resume', manager.resume);
   window.on?.('focus', manager.resume);
   return {
-    start: manager.start,
+    start() { if (canUpdate()) manager.start(); },
     stop() {
       disposed = true;
       manager.stop();

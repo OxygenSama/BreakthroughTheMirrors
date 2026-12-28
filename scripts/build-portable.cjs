@@ -21,12 +21,12 @@ function write(dir, name, data) {
 }
 
 // Install into an empty directory. Never copy the developer's node_modules,
-// Electron profile, existing vault binary or unpacked runtime into the ZIP.
+// Electron profile, existing vault binary or unpacked runtime into distribution files.
 function prepareTools(tools, contents, electron) {
   for (const name of ['package.json',lockName,native,'scripts/prepare-vault.cjs',
     'electron/app.ico','electron/prepare-runtime.cjs']) write(tools, name, contents.get(name));
   const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
-  if (!path.isAbsolute(npm) || !fs.existsSync(npm)) throw Error('请通过 npm.cmd run build:portable 运行');
+  if (!path.isAbsolute(npm) || !fs.existsSync(npm)) throw Error('请通过 npm.cmd run build:portable 或 build:installer 运行');
   const env = {...process.env};
   for (const key of Object.keys(env)) {
     if (/^(?:npm_config_)?electron_(?:override_dist_path|use_remote_checksums|install_arch|install_platform)$/i.test(key)) {
@@ -37,7 +37,7 @@ function prepareTools(tools, contents, electron) {
   execFileSync(process.execPath, [npm,'ci','--include=dev','--include=optional','--ignore-scripts',
     '--no-bin-links','--no-audit','--no-fund','--prefer-offline'], options);
   // Electron verifies the runtime ZIP against the checksums from its locked npm package.
-  execFileSync(process.execPath, ['electron/prepare-runtime.cjs','--portable'], options);
+  execFileSync(process.execPath, ['electron/prepare-runtime.cjs','--distribution'], options);
   const runtime = path.join(tools,'node_modules/electron/dist');
   const version = fs.readFileSync(path.join(runtime,'version'),'utf8').trim().replace(/^v/,'');
   if (version !== electron) throw Error('Electron 运行环境与锁文件不一致');
@@ -68,45 +68,53 @@ function copyDependencies(tools, app, lock) {
   }
 }
 
-async function buildPortable(output) {
+async function prepareDistribution(tmp, contents, {portable=false}={}) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('请使用 Windows x64 环境打包');
-  const contents = audit();
-  const {version} = JSON.parse(contents.get('package.json'));
   const lock = JSON.parse(contents.get(lockName));
   const electron = lock.packages['node_modules/electron'].version;
+  const tools = path.join(tmp,'tools'), app = path.join(tmp,'app'), folder = path.join(tmp,product);
+  const runtime = prepareTools(tools, contents, electron);
+  fs.cpSync(runtime, folder, {
+    recursive:true,
+    filter:file => !['electron.exe','resources'].includes(path.basename(file))
+  });
+  for (const file of [executable,'LICENSE','LICENSES.chromium.html']) {
+    if (!fs.statSync(path.join(folder,file)).isFile()) throw Error('运行环境不完整');
+  }
+  // The runtime's LICENSE belongs to Electron. Keep both notices available.
+  write(folder,'LICENSE-pojing.txt',contents.get('LICENSE'));
+  const files = appFiles(contents);
+  for (const file of [lockName,native]) files.set(file,contents.get(file));
+  for (const [file, data] of files) write(app,file,data);
+  fs.copyFileSync(path.join(tools,'electron/vault.exe'), path.join(app,'electron/vault.exe'));
+  copyDependencies(tools, app, lock);
+
+  const asar = await import('@electron/asar');
+  const archive = path.join(folder,'resources/app.asar');
+  // The portable flag belongs to the launcher, not to an update payload.
+  fs.mkdirSync(path.dirname(archive), {recursive:true});
+  if (portable) write(folder,'resources/portable','1');
+  await asar.createPackageWithOptions(app, archive, {unpack:'{*.node,app.ico,vault.exe}'});
+  for (const [file, data] of files) {
+    if (!asar.extractFile(archive,path.normalize(file)).equals(data)) throw Error('打包后文件不一致 ' + file);
+  }
+  for (const file of ['electron/app.ico','electron/vault.exe']) {
+    if (!fs.readFileSync(path.join(archive+'.unpacked',file)).equals(fs.readFileSync(path.join(app,file)))) {
+      throw Error('解包资源不匹配 ' + file);
+    }
+  }
+  return {folder, runtime:runtimeId(lock, contents.get(native), electron)};
+}
+
+async function buildPortable(output) {
+  const contents = audit();
+  const {version} = JSON.parse(contents.get('package.json'));
   const name = product + '-' + version + '-win-x64.zip';
   const target = path.join(output,name);
   if (fs.existsSync(target)) throw Error('同版本 ZIP 已存在，请先核对文件');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'pj-portable-'));
   try {
-    const tools = path.join(tmp,'tools'), app = path.join(tmp,'app'), folder = path.join(tmp,product);
-    const runtime = prepareTools(tools, contents, electron);
-    fs.cpSync(runtime, folder, {
-      recursive:true,
-      filter:file => !['electron.exe','resources'].includes(path.basename(file))
-    });
-    for (const file of [executable,'LICENSE','LICENSES.chromium.html']) {
-      if (!fs.statSync(path.join(folder,file)).isFile()) throw Error('运行环境不完整');
-    }
-    const files = appFiles(contents);
-    for (const file of [lockName,native]) files.set(file,contents.get(file));
-    for (const [file, data] of files) write(app,file,data);
-    fs.copyFileSync(path.join(tools,'electron/vault.exe'), path.join(app,'electron/vault.exe'));
-    copyDependencies(tools, app, lock);
-
-    const asar = await import('@electron/asar');
-    const archive = path.join(folder,'resources/app.asar');
-    // The portable flag belongs to the launcher, not to an update payload.
-    write(folder,'resources/portable','1');
-    await asar.createPackageWithOptions(app, archive, {unpack:'{*.node,app.ico,vault.exe}'});
-    for (const [file, data] of files) {
-      if (!asar.extractFile(archive,path.normalize(file)).equals(data)) throw Error('打包后文件不一致 ' + file);
-    }
-    for (const file of ['electron/app.ico','electron/vault.exe']) {
-      if (!fs.readFileSync(path.join(archive+'.unpacked',file)).equals(fs.readFileSync(path.join(app,file)))) {
-        throw Error('解包资源不匹配 ' + file);
-      }
-    }
+    const {runtime} = await prepareDistribution(tmp,contents,{portable:true});
     const tar = path.join(process.env.SystemRoot,'System32/tar.exe');
     execFileSync(tar, ['-a','-cf',name,product], {cwd:tmp, windowsHide:true, stdio:'inherit'});
     const marker = execFileSync(tar, ['-xOf',name,product+'/resources/portable'],
@@ -114,7 +122,7 @@ async function buildPortable(output) {
     if (marker !== '1') throw Error('免安装包标记检查失败');
     fs.mkdirSync(output,{recursive:true});
     fs.copyFileSync(path.join(tmp,name), target, fs.constants.COPYFILE_EXCL);
-    console.log('免安装包已生成',name,'runtimeId',runtimeId(lock,contents.get(native),electron));
+    console.log('免安装包已生成',name,'runtimeId',runtime);
     return target;
   } finally {
     if (path.dirname(tmp)===path.resolve(os.tmpdir()) && /^pj-portable-[a-z0-9]{6}$/i.test(path.basename(tmp))) {
@@ -132,4 +140,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = {buildPortable};
+module.exports = {buildPortable, prepareDistribution, product};

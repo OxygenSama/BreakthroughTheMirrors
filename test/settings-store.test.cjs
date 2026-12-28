@@ -1,11 +1,13 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createSettingsStore,desktopPreferences}=require('../lib/settings-store.cjs'),{mergeSettings}=require('../public/settings.js');
-test('desktop preferences retain accepted notices without passing private settings to the renderer',()=>{
- const preferences={noticeVersion:7,noticeAccepted:true,startup:true,autoLogin:false,closeAction:'quit',slideDirectory:'fixture',extra:'ignored'};
+const {version:noticeVersion,licenseVersion}=require('../public/notice.js');
+test('desktop preferences only expose a boolean for consent to both current documents',()=>{
+ const preferences={noticeVersion,licenseVersion,noticeAccepted:true,startup:true,autoLogin:false,closeAction:'quit',slideDirectory:'fixture',extra:'ignored'};
  const features={canSetStartup:false,systemDark:true};
  assert.deepEqual(desktopPreferences(preferences,features),{...features,noticeAccepted:true,startup:true,autoLogin:false,closeAction:'quit'});
- assert.equal(desktopPreferences({...preferences,noticeVersion:8},features).noticeAccepted,true);
- assert.equal(desktopPreferences({...preferences,noticeAccepted:false},features).noticeAccepted,false);
+ for(const changed of [{noticeVersion:noticeVersion-1},{licenseVersion:undefined},{licenseVersion:'0.9'},{noticeVersion:String(noticeVersion)},{noticeAccepted:false}]){
+  assert.equal(desktopPreferences({...preferences,...changed},features).noticeAccepted,false);
+ }
 });
 const temporary=()=>fs.mkdtempSync(path.join(os.tmpdir(),'pojing-settings-'));
 test('saved choices survive process restarts, partial updates, and a different browser origin',()=>{
@@ -18,6 +20,7 @@ test('legacy preferences are imported once and cannot overwrite current choices 
  const directory=temporary(),legacy=path.join(temporary(),'desktop-preferences.json');fs.writeFileSync(legacy,JSON.stringify({startup:false,closeAction:'quit',noticeAccepted:true,noticeVersion:3}));
  const store=createSettingsStore({directory,legacyDesktopFiles:[legacy]});assert.equal(store.desktop.closeAction,'quit');store.setDesktop({startup:true});store.flush();
  const upgraded=createSettingsStore({directory,legacyDesktopFiles:[legacy]});assert.equal(upgraded.desktop.startup,true);assert.equal(upgraded.desktop.noticeAccepted,true);assert.equal(upgraded.desktop.noticeVersion,3);
+ assert.equal(desktopPreferences(upgraded.desktop,{}).noticeAccepted,false);
 });
 test('a damaged primary file recovers the backup and two unreadable files are preserved instead of reset',()=>{
  const directory=temporary(),store=createSettingsStore({directory});store.setUI({glass:true});store.flush();fs.writeFileSync(store.file,'damaged');

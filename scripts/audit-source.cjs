@@ -8,13 +8,18 @@ const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const git=(args,input)=>execFileSync('git',args,{cwd:root,input,maxBuffer:64*1024*1024,windowsHide:true});
 const assets=new Map([
+ ['docs/classroom.png','ec09003d8ab6d0b8dec0d9043b02ae54e1559223ad13b596e7588a695bc29fc9'],
+ ['docs/homework.png','d141c84dda3ec1406014a27dc26c8dde0d974c4c8a46f0d36d181eb3bcc6e108'],
+ ['docs/ai-chat.png','c96a2ad30a879724b04e534114c733909780fec85aa5ce68afeea6f1124018d9'],
+ ['docs/wechat-tip.png','245b94d885ea5d4a884ff22238379c2650e9ae5fa9535487321b8d2b59f06fdb'],
+ ['docs/logo.png','d9a0c83516b7b5925c8ad046f2aca985eef453e71f191dd72b4827ba60903ab4'],
  ['electron/app.ico','d9debe2ff2a1a63e3c9e29096d31c213bf2d3e3c4f4679b030af13a4ee2cfc62'],
  ['public/assets/fonts/InterVariable-Italic.woff2','e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a'],
  ['public/assets/fonts/InterVariable.woff2','693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3'],
  ['public/assets/fonts/SanGrotesque.woff2','631dc4d1c97370e7f751cdeba11f99c60aaa9c928a41da3a8f63bf2e8f3e3a85'],
  ['public/assets/fonts/SourceHanSansCN-VF.otf.woff2','7087698d52240614659957608d8c4ad446759aee3208409dc9f566412e7af8f4'],
 ]);
-const allowed=/^(?:\.git(?:ignore|attributes)|README\.md|GitHub发布\.md|启动最新版\.vbs|package(?:-lock)?\.json|server\.cjs|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/;
+const allowed=/^(?:\.git(?:ignore|attributes)|LICENSE|README\.md|docs\/使用说明\.md|启动最新版\.vbs|package(?:-lock)?\.json|server\.cjs|scripts\/windows-installer\.nsi|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/;
 const rules=[
  ['用户路径',/(?:\b[a-z]:[\\/]+(?:users|documents and settings|windows[\\/]temp)[\\/]+|\/(?:Users|home)\/[a-z0-9._-]+\/)/i],
  ['私钥',/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
@@ -59,13 +64,17 @@ function audit(){
   contents.set(file,bytes);
   if(['package.json','package-lock.json','public/index.html'].includes(file))metadata.set(file,bytes.toString('utf8'));
  }
- for(const name of [...assets.keys(),'native/Vault.cs','public/assets/fonts/Inter-OFL.txt','public/assets/fonts/SanGrotesque-OFL.txt','public/assets/fonts/SourceHanSansCN-OFL.txt']){
+ for(const name of [...assets.keys(),'LICENSE','native/Vault.cs','public/assets/fonts/Inter-OFL.txt','public/assets/fonts/SanGrotesque-OFL.txt','public/assets/fonts/SourceHanSansCN-OFL.txt']){
   if(!files.some(entry=>entry.file===name))problems.push('缺少 '+name);
  }
  const pkg=JSON.parse(metadata.get('package.json')||'{}'),lock=JSON.parse(metadata.get('package-lock.json')||'{}');
  if(!/^\d+\.\d+\.\d+$/.test(pkg.version)||lock.version!==pkg.version||lock.packages?.['']?.version!==pkg.version||
     !metadata.get('public/index.html')?.includes('id="about-version">'+pkg.version+'</span>')){
   problems.push('版本号不一致');
+ }
+ if(pkg.license!=='SEE LICENSE IN LICENSE'||lock.packages?.['']?.license!==pkg.license||
+    !contents.get('LICENSE')?.toString('utf8').startsWith('破镜非商业软件许可协议 1.0\n')){
+  problems.push('请核对软件许可协议');
  }
  for(const [name,entry] of Object.entries(lock.packages||{})){
   if(name&&(!entry.resolved?.startsWith('https://registry.npmjs.org/')||!entry.integrity))problems.push('请核对锁定依赖 '+name);
