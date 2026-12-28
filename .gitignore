@@ -69,6 +69,12 @@
 *.json
 !/package.json
 !/package-lock.json
+!/tsconfig.json
+!/tsconfig.base.json
+!/tsconfig.node.json
+!/tsconfig.renderer.json
+!/tsdown.config.ts
+!/vite.config.ts
 node_modules/
 data/
 log/
