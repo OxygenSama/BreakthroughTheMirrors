@@ -312,3 +312,28 @@ test('after cancelling automatic retry the provider wait expires without hiding 
  assert(!control('generate').disabled);
  assert.equal(control('generate').textContent,'重试生成');
 });
+
+test('a generation error outside the retry window preserves the editor and disables regeneration',()=>{
+ const {ui,item,job,result,control,render}=fixture();
+ Object.assign(job,{status:'error',failureStage:'prepare',interactive:true,appStarted:true,
+  message:'模型回复中断，未收到完整内容',canRetry:false});
+ render();
+ assert.equal(ui.homeworkPrimaryAction(item,job),null);
+ assert(control('generate').disabled);
+ const actions=ui.paperActions(item,job,ui.homeworkPreview);
+ assert.equal(actions.editable,true);
+ assert.equal(actions.submit,true);
+ assert.equal(control('submit').disabled,false);
+ assert.match(result.innerHTML,/模型回复中断/);
+ assert.doesNotMatch(result.innerHTML,/自动重试/);
+});
+
+test('a non-interactive paper with too little time to retry still offers the official page',()=>{
+ const {job,control,render}=fixture();
+ Object.assign(job,{status:'error',failureStage:'prepare',interactive:false,canRetry:false,
+  message:'模型服务暂不可用',modelRetryAt:start+55000});
+ render();
+ assert.equal(control('manual').hidden,false);
+ assert.equal(control('generate').disabled,true);
+ assert.notEqual(control('generate').textContent,'等待重试');
+});

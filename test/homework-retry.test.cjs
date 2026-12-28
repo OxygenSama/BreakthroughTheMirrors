@@ -1,10 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {createHomeworkRunner}=require('../lib/homework-runner.cjs');
-function fixture(t,{startFailure=false,lostStart=false,saveFailure=false}={}){
+function fixture(t,{startFailure=false,lostStart=false,saveFailure=false,limit=600}={}){
  let clock=100000,state=0,starts=0,answers=0,saves=0,failures=0;
  const p={profile:{id:'7'},epoch:0},item={id:'42:11',courseId:'42',type:5,title:'合成试卷'};
  const settings={homeworkCoursePolicies:{7:{42:{autoStart:'on',generate:'on',submit:'off'}}}};
- const runner=createHomeworkRunner({getPlatform:()=>p,getSettings:()=>settings,now:()=>clock,homework:{scan:async()=>({items:[]})},getAI:()=>({config:{},async answerAssignment(){answers++;if(!startFailure&&!lostStart&&!saveFailure&&failures++<3)throw Error('网络暂时失败');return [{problem_id:'1',result:['A']}];}}),makeExam:()=>({cover:async()=>({result:{status:state}}),async start(){this.beforeStart();if(startFailure&&failures++<3)throw Error('连接失败');starts++;this.startRequested=true;this.onStartRequested?.();state=1;if(lostStart&&failures++===0)throw Error('响应丢失');return {started:true};},timing:async()=>({has_limit:true,time_left:600}),prepare:async()=>({questions:[{id:'1',body:'合成题'}],timing:{has_limit:true,time_left:600}}),async saveAnswers(results){saves++;this.beforeWrite();if(saveFailure&&failures++<2)throw Error('连接失败');return {saved:true,verifiedAnswers:results.length};}})});
+ const runner=createHomeworkRunner({getPlatform:()=>p,getSettings:()=>settings,now:()=>clock,homework:{scan:async()=>({items:[]})},getAI:()=>({config:{},async answerAssignment(){answers++;if(!startFailure&&!lostStart&&!saveFailure&&failures++<3)throw Error('网络暂时失败');return [{problem_id:'1',result:['A']}];}}),makeExam:()=>({cover:async()=>({result:{status:state}}),async start(){this.beforeStart();if(startFailure&&failures++<3)throw Error('连接失败');starts++;this.startRequested=true;this.onStartRequested?.();state=1;if(lostStart&&failures++===0)throw Error('响应丢失');return {started:true};},timing:async()=>({has_limit:true,time_left:limit}),prepare:async()=>({questions:[{id:'1',body:'合成题'}],timing:{has_limit:true,time_left:limit}}),async saveAnswers(results){saves++;this.beforeWrite();if(saveFailure&&failures++<2)throw Error('连接失败');return {saved:true,verifiedAnswers:results.length};}})});
  t.after(()=>runner.close());return {runner,item,p,get job(){return runner.status()[0];},get counts(){return {starts,answers,saves};},advance(ms){clock+=ms;}};
 }
 async function failedDiscovery(t,{lostReceipt=false,refreshScan}={}){
@@ -148,6 +148,16 @@ test('save retries retain generated results instead of charging for generation a
  const f=fixture(t,{saveFailure:true});await f.runner.requestStart(f.item);await f.runner.pump();for(const ms of [5000,15000]){f.advance(ms);await f.runner.pump();}
  assert.deepEqual(f.counts,{starts:1,answers:1,saves:3});assert.equal(f.job.savedVerified,true);
 });
+test('saving retained answers remains available in the final ten seconds without a new generation',async t=>{
+ const f=fixture(t,{saveFailure:true,limit:27});
+ await f.runner.requestStart(f.item);await f.runner.pump();
+ for(const ms of [5000,15000]){
+  assert.equal(f.job.failureStage,'save');
+  assert.equal(f.job.canRetry,true);
+  f.advance(ms);await f.runner.pump();
+ }
+ assert.deepEqual(f.counts,{starts:1,answers:1,saves:3});assert.equal(f.job.savedVerified,true);
+});
 test('account changes cannot resume or write',async t=>{
  const f=fixture(t);await f.runner.requestStart(f.item);await f.runner.pump();f.p.epoch++;await assert.rejects(f.runner.retry(f.item.id),/登录状态/);f.advance(5000);await f.runner.pump();assert.equal(f.counts.answers,1);
 });
@@ -160,13 +170,13 @@ test('renderer declares lesson sorting from the real preceding script',()=>{
 
 test('cancelling a scheduled retry prevents later work',async t=>{const f=fixture(t);await f.runner.requestStart(f.item);await f.runner.pump();f.runner.cancel(f.item.id);assert.equal(f.job.status,'cancelled');f.advance(60000);await f.runner.pump();assert.equal(f.counts.answers,1);});
 
-async function providerFixture(t,{status=429,headers={},limit=600,failures=1}={}){
+async function providerFixture(t,{status=429,headers={},limit=600,failures=1,reply}={}){
  const {AI}=require('../lib/ai.cjs');
- let clock=Date.now(),attempts=0,writes=0;
+ let clock=Date.now(),attempts=0,writes=0,reads=0;
  const platform={profile:{id:'7'},epoch:0};
  const item={id:'42:11',courseId:'42',type:5,title:'合成试卷'};
  const model=new AI(async()=>{
-  if(++attempts<=failures)return new Response('upstream detail',{status,headers});
+  if(++attempts<=failures)return reply?reply():new Response('upstream detail',{status,headers});
   return Response.json({choices:[{message:{content:JSON.stringify({answers:[{id:'1',answer:['A']}]})}}]});
  });
  model.configure({url:'https://example.invalid/v1',model:'sample'});
@@ -177,12 +187,12 @@ async function providerFixture(t,{status=429,headers={},limit=600,failures=1}={}
    async cover(){return {result:{status:0}};},
    async start(){this.beforeStart();this.startRequested=true;this.onStartRequested?.();return {started:true};},
    timing:async()=>timing(),
-   prepare:async()=>({questions:[{id:'1',type:1,body:'Pick alpha',options:[{label:'A',key:'A',content:'alpha'},{label:'B',key:'B',content:'beta'}]}],timing:timing()}),
+   async prepare(){reads++;return {questions:[{id:'1',type:1,body:'Pick alpha',options:[{label:'A',key:'A',content:'alpha'},{label:'B',key:'B',content:'beta'}]}],timing:timing()};},
    async saveAnswers(){this.beforeWrite();writes++;return {saved:true,verifiedAnswers:1};}
   })});
  t.after(()=>runner.close());
  await runner.requestStart(item);await runner.pump();
- return {runner,item,policy,get job(){return runner.status()[0];},get attempts(){return attempts;},
+ return {runner,item,policy,get job(){return runner.status()[0];},get attempts(){return attempts;},get reads(){return reads;},
   get writes(){return writes;},get now(){return clock;},async tick(ms){clock+=ms;await runner.pump();}};
 }
 
@@ -239,7 +249,45 @@ test('short-lived errors still recover but a retry after the usable deadline is 
  }
  const f=await providerFixture(t,{limit:62});
  assert.equal(f.job.retryAt,undefined);
- await f.tick(70000);assert.equal(f.attempts,1);assert.equal(f.writes,0);
+ assert.equal(f.job.canRetry,false);
+ await f.tick(60000);
+ await assert.rejects(f.runner.retry(f.item.id),/剩余时间不足/);
+ assert.equal(f.reads,1);
+ await f.tick(10000);assert.equal(f.attempts,1);assert.equal(f.writes,0);
+});
+
+test('incomplete answers and interrupted connections preserve the first error when another generation cannot fit',async t=>{
+ for(const reply of [
+  ()=>Response.json({choices:[{message:{content:'incomplete'}}]}),
+  ()=>{throw Error('offline');}
+ ]){
+  const f=await providerFixture(t,{reply,limit:15});
+  const original=f.job.message;
+  assert.equal(f.job.status,'error');assert.doesNotMatch(original,/未请求模型/);
+  assert.equal(f.job.retryAt,undefined);
+  await f.tick(5000);
+  assert.equal(f.reads,1);assert.equal(f.attempts,1);assert.equal(f.writes,0);
+  assert.equal(f.job.message,original);assert.equal(f.job.canRetry,false);
+  await assert.rejects(f.runner.retry(f.item.id),/剩余时间不足/);
+  assert.equal(f.job.message,original);
+ }
+});
+
+test('a delayed generation retry rechecks the clock before reloading the paper',async t=>{
+ const f=await providerFixture(t,{status:503,limit:30});
+ assert.equal(f.job.retryAt,f.now+5000);
+ const original=f.job.message;
+ await f.tick(20000);
+ assert.equal(f.reads,1);assert.equal(f.attempts,1);assert.equal(f.writes,0);
+ assert.equal(f.job.retryAt,undefined);assert.equal(f.job.message,original);
+ assert.equal(f.job.autoRetries,0);assert.equal(f.job.canRetry,false);
+});
+
+test('a generation retry can still run with more than ten seconds available',async t=>{
+ const f=await providerFixture(t,{reply:()=>Response.json({choices:[]}),limit:16});
+ assert.equal(f.job.retryAt,f.now+5000);
+ await f.tick(5000);
+ assert.equal(f.job.status,'saved');assert.equal(f.attempts,2);assert.equal(f.writes,1);
 });
 
 test('the desktop HTTP service cancels only the matching account and scheduled model retry',async t=>{

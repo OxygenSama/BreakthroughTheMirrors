@@ -1961,7 +1961,7 @@ function homeworkPrimaryAction(item,job,{historical=false,previewStatus,preview}
    [item.status,job?.status,previewStatus].includes('submitted')||job?.reviewPending||job?.submissionIssue==='uncertain'||
    canTakeOver(item,job,previewStatus)||homeworkProgressStates.has(job?.status))return null;
  if(job?.startUnconfirmed)return job.canRetry?{route:'retry',label:'刷新状态'}:null;
- if(job?.status==='error'&&job.modelRetryAt>Date.now())return null;
+ if(job?.status==='error'&&(job.modelRetryAt>Date.now()||job.failureStage==='prepare'&&job.canRetry===false))return null;
  if(job?.failureStage==='save'&&!homeworkSaveSynced(job,preview))return null;
  if(job?.canRetry&&job.failureStage!=='submit')return {route:'retry',label:job.failureStage==='save'?'重试保存':'重试生成'};
  if(job?.savedVerified||job?.status==='waiting'||job?.status==='platform'||job?.appStarted&&!job.interactive||
@@ -2029,7 +2029,7 @@ function updatePaperButtons(item,job,preview,actions){
  adopt.hidden=!resume||confirming;adopt.disabled=busy;
  generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary;
  generate.disabled=busy||!primary||unavailable||resume;
- generate.textContent=confirmStart?.action==='generate'?'开始并生成':job?.status==='error'&&job.modelRetryAt>Date.now()?'等待重试':primary?.label||(unsynced?'重试保存':'生成答案');
+ generate.textContent=confirmStart?.action==='generate'?'开始并生成':job?.status==='error'&&job.canRetry&&job.modelRetryAt>Date.now()?'等待重试':primary?.label||(unsynced?'重试保存':'生成答案');
  generate.title=unsynced?'请重新打开作业详情，核对当前试卷':generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':
   job?.failureStage==='save'?'重新保存当前试卷的答案':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
  send.hidden=finished||!!job?.startUnconfirmed;send.disabled=!submit;
