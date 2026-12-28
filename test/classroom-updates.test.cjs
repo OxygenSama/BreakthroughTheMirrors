@@ -219,8 +219,10 @@ test('a late phone answer response after leaving cannot update the old or new ro
  assert.equal(p.lesson.problems[0].submitted,false);
  assert.equal(p.lessonAnswerSync,null);
 });
-function classroomInteraction(){
- const {create}=require('../public/classroom-messages.js');
+function classroomInteraction(response){
+ const reports=[],context={pojingDesktop:{reportError:(...args)=>reports.push(args)}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../public/classroom-messages.js'),'utf8'),context);
+ const {create}=context.pojingClassroomMessages;
  const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');
  const state={profile:{id:'7'},lesson:{id:'41'},connection:'connected'};
  const pending=Promise.withResolvers(),messages=[],requests=[],nodes=new Map();
@@ -239,9 +241,29 @@ function classroomInteraction(){
   if(tab.attrs['aria-controls'])tabs.push(tab);
  }
  const messagesUI=create({getState:()=>state,$,tabs,
-  toast:msg=>messages.push(msg),api:(path,data)=>{requests.push({path,...data});return pending.promise;}});
- return {$,state,pending,messages,requests,refresh:messagesUI.refresh,get focus(){return focused;}};
+  toast:msg=>messages.push(msg),api:(path,data)=>{requests.push({path,...data});return response?response():pending.promise;}});
+ return {$,state,pending,messages,requests,reports,refresh:messagesUI.refresh,get focus(){return focused;}};
 }
+test('contribution desktop notifications follow receipts without exposing drafts or old lessons',async()=>{
+ let reply;
+ const f=classroomInteraction(async()=>{if(reply instanceof Error)throw reply;return reply;});
+ const submit=()=>f.$('#contribution-form').onsubmit({preventDefault(){}});
+ await submit();
+ f.$('#contribution-text').value='private draft';
+ reply=Object.assign(Error('cancelled'),{name:'AbortError'});await submit();
+ assert.deepEqual(f.reports,[]);
+ reply=Error('private error');await submit();
+ reply={accepted:false};await submit();
+ f.refresh();
+ reply={accepted:true};await submit();
+ assert.deepEqual(f.reports,[['contribution',true],['contribution',false]]);
+ f.$('#contribution-text').value='new draft';
+ reply=f.pending.promise;
+ const sending=submit();
+ f.state.lesson.id='42';f.refresh();
+ f.pending.reject(Error('stale failure'));await sending;
+ assert.equal(f.reports.length,2);
+});
 test('disabled danmu explains the fallback without switching tabs or clearing a draft',()=>{
  const f=classroomInteraction(),$=f.$,disabled=$('#classroom-danmu-tab');
  assert.equal(disabled.attrs['aria-disabled'],'true');
@@ -255,6 +277,7 @@ test('disabled danmu explains the fallback without switching tabs or clearing a 
  assert.equal(contribution.attrs['aria-selected'],'true');
  assert.equal($('#contribution-text').value,'草稿');
  assert.deepEqual(f.messages,['暂不可用，请前往官方小程序发送弹幕']);
+ assert.deepEqual(f.reports,[]);
  key(contribution,'ArrowLeft');assert.equal(f.focus,'#classroom-answers-tab');
  assert.deepEqual(f.requests,[]);
 });
@@ -286,6 +309,7 @@ test('missing contribution receipts and network failures keep the original draft
   assert.equal($('#contribution-send').disabled,false);
   assert.equal(f.requests.length,1);
   assert.match(f.messages[0],/未确认投稿.*核对/);
+  assert.deepEqual(f.reports,[['contribution',true]]);
  }
 });
 
@@ -356,6 +380,7 @@ test('ambiguous responses keep the draft and stale classroom replies cannot clea
   await sent;
   assert.equal(f.requests.length,1);
   assert.equal(input.value,mode==='success'?'':'原稿');
+  assert.deepEqual(f.reports,mode==='stale'||mode==='success'?[]:[['contribution',true]]);
   if(mode==='stale')assert.equal(f.messages.length,0);
   else assert.match(f.messages.at(-1),mode==='success'?/已提交/:/未确认/);
  }

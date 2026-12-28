@@ -4,7 +4,7 @@ const {awaitSaveResult} = require('./quit-guard.cjs');
 
 function createRestart({app, getWindow, flush, args, onError, execPath, canRestart = () => true, quit = () => app.quit(), timeoutMs}) {
   let restarting = false;
-  return async function restart({validate, forUpdate = false} = {}) {
+  return async function restart({validate, forUpdate = false, devLaunch} = {}) {
     if (restarting) return {error:'busy'};
     restarting = true;
     let launched = false;
@@ -13,19 +13,22 @@ function createRestart({app, getWindow, flush, args, onError, execPath, canResta
       if (validate && !validate()) return {error:'unavailable'};
       const window = getWindow();
       if (window && !window.isDestroyed()) {
-        const saved = await awaitSaveResult(() => window.webContents.executeJavaScript(
-          'window.pojingPrepareRestart ? window.pojingPrepareRestart() : false'), timeoutMs);
+        const saved = await awaitSaveResult(() => window.webContents.executeJavaScript(devLaunch
+          ? 'window.pojingPrepareRestart?.(true) ?? false'
+          : 'window.pojingPrepareRestart ? window.pojingPrepareRestart() : false'), timeoutMs);
         if (!saved) return {error:'busy'};
-      } else if (forUpdate) return {error:'unavailable'};
+      } else if (forUpdate || devLaunch) return {error:'unavailable'};
       await flush();
       if (!canRestart()) return {error:'busy'};
       if (validate && !validate()) return {error:'unavailable'};
-      app.relaunch({args:args.filter(a => a !== '--autostart'), ...(execPath ? {execPath} : {})});
+      const next = args.filter(a => a !== '--autostart');
+      if (devLaunch) next.push(devLaunch);
+      app.relaunch({args:next, ...(execPath ? {execPath} : {})});
       launched = true;
       quit();
       return {error:''};
     } catch (error) {
-      if (!forUpdate) onError(error);
+      if (!forUpdate && !devLaunch) onError(error);
       return {error:'failed'};
     } finally {
       if (!launched) restarting = false;

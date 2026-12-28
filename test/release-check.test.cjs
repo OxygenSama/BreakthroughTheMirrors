@@ -4,6 +4,7 @@ const { RELEASES_URL, checkRelease, parseVersion } = require('../lib/release-che
 
 const repo = 'https://github.com/OxygenSama/BreakthroughTheMirrors';
 const api = 'https://api.github.com/repos/OxygenSama/BreakthroughTheMirrors/releases?per_page=30&page=';
+const mirror = 'https://gh-proxy.com/' + api;
 const published = '2026-12-27T15:30:00Z';
 const now = Date.parse(published);
 
@@ -227,7 +228,7 @@ test('external cancellation aborts an in-progress body and a pre-cancelled signa
   assert.equal(f.calls.length, 1);
 });
 
-test('one deadline bounds all pages even when an injected fetch does not observe cancellation', async t => {
+test('each source has one deadline for all pages and ignores a late response', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   const fetcher = (url, { signal }) => {
@@ -240,6 +241,75 @@ test('one deadline bounds all pages even when an injected fetch does not observe
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.map(call => call.url), [api + '1', api + '2']);
   t.mock.timers.tick(8000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => call.url), [api + '1', api + '2', mirror + '1']);
+  assert(calls[0].signal.aborted && !calls[2].signal.aborted);
+  t.mock.timers.tick(8000);
   await rejected;
   assert(calls.every(call => call.signal.aborted));
+});
+
+test('a network failure restarts the release search on the fixed mirror and preserves official links', async () => {
+  const next = { Link: '<https://untrusted.invalid/next>; rel="next"' };
+  const f = sequence(page([release('v9.0.0')], next), new Response(null, { status: 502 }),
+    page([release('v1.2.0-preview'), release('v1.3.0', { draft: true })], next),
+    page([release('v1.1.0', { html_url: 'https://untrusted.invalid/' })]));
+  const available = await checkRelease({ currentVersion: '1.0.0', fetcher: f.fetcher });
+  assert.deepEqual(available, {
+    version: '1.1.0', url: repo + '/releases/tag/v1.1.0', publishedAt: new Date(now).toISOString(), viaMirror: true,
+  });
+  assert.deepEqual(f.calls.map(call => call.url), [api + '1', api + '2', mirror + '1', mirror + '2']);
+  for (const { options } of f.calls.slice(2)) {
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.referrerPolicy, 'no-referrer');
+    assert.deepEqual(Object.keys(options.headers).sort(), ['Accept', 'User-Agent', 'X-GitHub-Api-Version']);
+  }
+});
+
+test('transport failures while reading the feed recover, but malformed or denied feeds never switch sources', async () => {
+  const stream = new ReadableStream({ start(controller) { controller.error(TypeError('connection lost')); } });
+  const f = sequence(new Response(stream), page([release('v1.0.0')]));
+  assert.equal(await checkRelease({ currentVersion: '1.0.0', fetcher: f.fetcher }), null);
+  assert.equal(f.calls[1].url, mirror + '1');
+  for (const first of [new Response('{'), new Response('denied', { status: 403 }),
+    new Response(null, { status: 404 }), new Response(null, { status: 429 }),
+    new Response(null, { status: 502, headers: { 'Retry-After': '30' } })]) {
+    const denied = sequence(first, page([release('v1.1.0')]));
+    await assert.rejects(checkRelease({ currentVersion: '1.0.0', fetcher: denied.fetcher }));
+    assert.equal(denied.calls.length, 1);
+  }
+});
+
+test('a stale mirror cannot hide or replace a known newer release or impose a long lockout', async () => {
+  const offline = () => new Response(null, { status: 503 });
+  for (const rows of [[], [null], [{ message: 'unavailable' }]]) {
+    const f = sequence(offline(), page(rows));
+    await assert.rejects(checkRelease({ currentVersion: '1.0.0', fetcher: f.fetcher }), { code: 'incomplete' });
+  }
+  for (const rows of [[], [release('1.0.0')], [release('v1.1.0')]]) {
+    const f = sequence(offline(), page(rows));
+    await assert.rejects(checkRelease({ currentVersion: '1.0.0', knownVersion: '1.2.0', fetcher: f.fetcher }),
+      { code: 'incomplete' });
+  }
+  const f = sequence(offline(), new Response(null, { status: 429, headers: { 'Retry-After': '8640000' } }));
+  await assert.rejects(checkRelease({ currentVersion: '1.0.0', fetcher: f.fetcher }),
+    e => e.code === 'rate-limit' && e.retryAt === undefined);
+  const direct = sequence(page([release('v1.0.0')]));
+  assert.equal(await checkRelease({ currentVersion: '1.0.0', knownVersion: '1.2.0', fetcher: direct.fetcher }), null);
+  assert.equal(direct.calls.length, 1);
+});
+
+test('cancellation shuts down an in-flight mirror check without reporting a result', async () => {
+  const control = new AbortController();
+  let cancelled = false;
+  const f = sequence(new Response(null, { status: 500 }),
+    new Response(new ReadableStream({ cancel() { cancelled = true; } })));
+  const pending = checkRelease({ currentVersion: '1.0.0', fetcher: f.fetcher, signal: control.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls[1].url, mirror + '1');
+  control.abort();
+  await assert.rejects(pending, { code: 'aborted' });
+  assert(cancelled);
+  assert.equal(f.calls.length, 2);
 });

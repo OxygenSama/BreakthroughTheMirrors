@@ -164,7 +164,7 @@ test('an unaccepted trial can be healthy while hidden and closes without a tray 
  const context=vm.createContext({window,origin:'http://127.0.0.1:12345',process:{argv:['--autostart']},
   app:{quit:()=>calls.push('quit')},log:{write:name=>calls.push(name)},boot:{trial:true},
   updates:{start:()=>calls.push('updates')},updateStore:{healthy:()=>calls.push('healthy')},
-  activated:false,quitting:false,desktopLoaded:false
+  activated:false,quitting:false,desktopLoaded:false,dev:false
  });
  const boot=main.slice(main.indexOf(' await window.loadURL(origin);'),main.indexOf('}).catch(error=>{log?.error(error,{source:'));
  await vm.runInContext('(async()=>{'+boot+'})()',context);

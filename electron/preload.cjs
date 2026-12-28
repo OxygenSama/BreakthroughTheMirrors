@@ -19,6 +19,9 @@ contextBridge.exposeInMainWorld('pojingDesktop',{
   return ()=>ipcRenderer.removeListener('updates-changed',listener);
  },
  initialSettings:ipcRenderer.sendSync('initial-user-settings'),
+ reportError:(code,failed=true,ref)=>{
+  try{ipcRenderer.send('desktop-error-state',code,failed,ref);}catch{}
+ },
  onSettingsError:callback=>ipcRenderer.on('settings-save-error',callback),
  saveUserSettings:value=>ipcRenderer.invoke('save-user-settings',value),
  openCourse:value=>ipcRenderer.invoke('official-open',value),courseBounds:value=>ipcRenderer.invoke('official-bounds',value),showCourse:value=>ipcRenderer.invoke('official-show',value),hideCourse:()=>ipcRenderer.invoke('official-hide'),onSystemTheme:callback=>ipcRenderer.on('system-theme',(_event,dark)=>callback(dark)),

@@ -6,6 +6,12 @@
   const input=$('#danmu-text'),send=$('#danmu-send'),contribution=$('#contribution-text');
   let identity,revision=0,selected=answers;
   const pending=new Map();
+  const failures=new Set();
+  function report(kind,active){
+   const previous=failures.size>0;
+   if(active)failures.add(kind);else failures.delete(kind);
+   if(previous!==(failures.size>0))root.pojingDesktop?.reportError?.('contribution',active);
+  }
   const presentation=lesson=>lesson?.teacherPresentationId||lesson?.presentationId;
   function canSend(state){
    return !!state.profile?.id&&!!state.lesson?.id&&!state.lesson.ended&&state.connection==='connected';
@@ -36,6 +42,7 @@
     identity=key;
     revision++;
     pending.clear();
+    if(failures.size){failures.clear();root.pojingDesktop?.reportError?.('contribution',false);}
     input.value=contribution.value='';
     select(answers);
    }
@@ -85,11 +92,15 @@
     try{
      const result=await api('/classroom/'+kind,args);
      if(!current())return;
+     report(kind,result?.accepted!==true);
      if(result?.accepted!==true){toast(uncertain);return;}
      if(field.value===draft)field.value='';
      toast(isDanmu?'弹幕已提交':'投稿已发送');
     }catch(error){
-     if(current())toast(!error.code&&!error.unconfirmed?uncertain:error.message);
+     if(current()&&error?.name!=='AbortError'&&error?.code!=='aborted'){
+      report(kind,true);
+      toast(!error?.code&&!error?.unconfirmed?uncertain:error.message);
+     }
     }finally{
      if(pending.get(kind)===epoch)pending.delete(kind);
      if(epoch===revision)refresh();

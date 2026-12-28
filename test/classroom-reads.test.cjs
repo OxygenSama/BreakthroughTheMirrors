@@ -147,7 +147,7 @@ test('invalid announcement details and search responses cannot display an old bo
  p.courseLogScan={owner:'7',epoch:p.epoch,results:new Map([['31',{notices:[{id:'announcement:31:90',title:'公告',noticeType:9}]}]])};
  await assert.rejects(p.courseNoticeDetail('announcement:31:90'),error=>error.code===404);
  success=true;
- assert.deepEqual(await p.courseNoticeDetail('announcement:31:90'),{description:'详情正文'});
+ assert.deepEqual(await p.courseNoticeDetail('announcement:31:90'),{description:'详情正文',descriptionFormat:2});
 });
 test('an invalid classroom list cannot replace a verified lesson with a fabricated ID',async t=>{
  for(const entry of [null,{lessonId:[71]},{lessonId:{}},{id:false},{}]){

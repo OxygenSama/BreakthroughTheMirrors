@@ -14,9 +14,13 @@ const {AccountConnections}=require('./lib/account-connections.cjs');
 const {resolvePolicy}=require('./public/ai-policy.js');
 const {classroomQuestions,supportsAI}=require('./public/classroom-questions.js');
 
-function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Platform(),aiConfig=null,aiOwnerId=null,onAIConfig=()=>{},savedSession=null,onSession=()=>{},getOfficialCookie=null,getOfficialExamSession,log=null,getAutomationSettings=()=>null,speech=null,homeworkJobs=[],onHomeworkJobs=()=>{},homeworkDiscovery=[],onHomeworkDiscovery=()=>{},observedExams=[],onObservedExams=()=>{},webSearch=require('./lib/web-search.cjs').search,classroomSearch=webSearch,publicSourceFetch=fetch,slideFetch=fetch,chatHistory=require('./lib/chat-history.cjs').memoryChatHistory(),accountAvatar=require('./lib/account-avatar.cjs').createAccountAvatar()}={}){
+function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Platform(),aiConfig=null,aiOwnerId=null,onAIConfig=()=>{},savedSession=null,onSession=()=>{},getOfficialCookie=null,getOfficialExamSession,log=null,getAutomationSettings=()=>null,speech=null,homeworkJobs=[],onHomeworkJobs=()=>{},desktopAlerts=null,homeworkDiscovery=[],onHomeworkDiscovery=()=>{},observedExams=[],onObservedExams=()=>{},webSearch=require('./lib/web-search.cjs').search,classroomSearch=webSearch,publicSourceFetch=fetch,slideFetch=fetch,chatHistory=require('./lib/chat-history.cjs').memoryChatHistory(),accountAvatar=require('./lib/account-avatar.cjs').createAccountAvatar()}={}){
  const connections=new AccountConnections(aiConfig,aiOwnerId||savedSession?.profile?.id);let stopping=false,activated=false;
- const homework=require('./lib/homework.cjs').createHomeworkService({classroomExams:require('./lib/classroom-exams.cjs').createClassroomExams({initial:observedExams,persist:onObservedExams})});
+ const homework=require('./lib/homework.cjs').createHomeworkService({
+  onScanState:({owner,historical,failed})=>{
+   if(!stopping&&active.profile?.id===owner)desktopAlerts?.report(historical?'homework-history':'homework-list',failed);
+  },
+  classroomExams:require('./lib/classroom-exams.cjs').createClassroomExams({initial:observedExams,persist:onObservedExams})});
  const syncAccount=()=>{
   const legacy=connections.legacy;
   if(!connections.activate(active.profile)||!legacy||connections.legacy)return;
@@ -27,6 +31,7 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
  };
  const syncSession=()=>{
   if(stopping)return;
+  desktopAlerts?.setOwner(active.profile?.id);
   homeworkRunner.syncSession();
   if(active.profile?.id)lastVerifiedOwner=active.profile.id;
   syncAccount();
@@ -146,10 +151,11 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
  let speechDeployment,homeworkRunner;
  function initializeAccount(){
   configureSession();
+  desktopAlerts?.setOwner(active.profile?.id);
   speechDeployment=require('./lib/speech-deployment.cjs').createSpeechDeployment({
    engine:speech,emit:status=>emit('speech-deployment',status)
   });
-  homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
+  homeworkRunner=require('./lib/homework-runner.cjs').createHomeworkRunner({getPlatform:()=>active,getAI:id=>{syncAccount();return connections.current().forModel(id);},getSettings:getAutomationSettings,makeExam:(p,item)=>new (require('./lib/exam-client.cjs').ExamClient)(p,item,{readSession:getOfficialExamSession}),homework,search:webSearch,speech:speechDeployment,initial:homeworkJobs,initialDiscovery:homeworkDiscovery,persistDiscovery:onHomeworkDiscovery,persist:onHomeworkJobs,onJobState:job=>{if(!stopping)desktopAlerts?.observeJob(job);},onProgress:owner=>{if(active.profile?.id===owner)emit('homework-progress',{owner});},notify:message=>emit('homework',{message})});
   active.on('session',persistSession);
   active.on('state',onState);
   active.on('notice',onNotice);
@@ -238,7 +244,11 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
      classroomSubmitTimers.delete(timer);
      if(source.closed||eligible()?.submitDelayMs!==selected.submitDelayMs)return;
      await submit();
-     if(current())emit('state',state());
+     if(current()&&isLatest()){
+      // A delayed submission finishes after the original HTTP response.
+      desktopAlerts?.report('answer-submit',!!result.submissionError,String(id));
+      emit('state',state());
+     }
     },selected.submitDelayMs);
     classroomSubmitTimers.set(timer,validPublication);
     timer.unref?.();
@@ -329,7 +339,7 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
      const item=await homework.findItem(active,String(url.searchParams.get('id')||''),{historical:url.searchParams.get('history')==='1'});
      if(active.profile?.id!==requestOwner||active.epoch!==requestEpoch)throw new PlatformError('账号已切换',409);
      if(!item)throw new PlatformError('未找到这份作业，请刷新',404);
-     const result=await require('./lib/homework-read.cjs').readHomeworkStep(homeworkRunner.preview(item),45000,'读取题目超时，请稍后重试');
+     const result=await require('./lib/homework-read.cjs').readHomeworkStep(homeworkRunner.preview(item,{refresh:url.searchParams.get('refresh')==='1'}),45000,'读取题目超时，请稍后重试');
      if(!res.destroyed)return json(res,200,result);
      return;
     }
@@ -487,7 +497,7 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
        if(res.destroyed)return;
        const job=action==='submit'?await homeworkRunner.turnIn(item,input.entries,input.revision):
         action==='adopt'?await homeworkRunner.adopt(item,{overwrite:input.overwrite,revision:input.revision}):
-        action==='generate'?await homeworkRunner.generate(item):
+        action==='generate'?await homeworkRunner.generate(item,{revision:input.revision}):
         await homeworkRunner.requestStart(item,{useAI:false,interactive:true});
        check();result={job};break;
       }
@@ -512,7 +522,7 @@ function createServer({port=DEFAULT_PORT,deferActivation=false,platform=new Plat
        if(input.owner!==undefined&&(input.owner!==(active.profile?.id||lastVerifiedOwner)||active.epoch!==requestEpoch)){
         return json(res,409,{error:'账号已切换，请重新确认退出登录'});
        }
-       cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();await onSession(null);break;
+       cancelRestore();lastVerifiedOwner=null;active.logout();homeworkRunner.syncSession();desktopAlerts?.setOwner(null);await onSession(null);break;
       case '/api/enter':
        if(!requestOwner||input.owner!==requestOwner||active.profile?.id!==requestOwner||active.epoch!==requestEpoch)
         throw new PlatformError('当前账号已切换',409);

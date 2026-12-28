@@ -16,7 +16,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 // Supply only UI elements present in the shipped page. No desktop bridge or network is used.
 async function fixture(initial=snapshot('idle'),overrides={}){
- const elements=new Map(),calls=[],messages=[],timers=new Map();
+ const elements=new Map(),calls=[],messages=[],reports=[],timers=new Map();
  const flags={busy:false,hidden:false,editing:false,focused:true,otherDialog:false,popover:false};
  let change,timerId=0;
  function get(id){
@@ -43,6 +43,7 @@ async function fixture(initial=snapshot('idle'),overrides={}){
   enableAutoInstall:async autoInstall=>({...initial,autoInstall}),...overrides,
  };
  const context={document,
+  pojingDesktop:{reportError:(...args)=>reports.push(args)},
   pojingMotion:{attachOutsideDismiss:(element,fn)=>{element.outside=fn;}},
   setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id),
  };
@@ -58,10 +59,84 @@ async function fixture(initial=snapshot('idle'),overrides={}){
   },
  });
  await settle();
- return {get,desktop,flags,change,calls,messages,timers,ready:get('update-ready-dialog'),
+ return {get,desktop,flags,change,calls,messages,reports,timers,ready:get('update-ready-dialog'),
   tick(){for(const [id,fn] of [...timers]){timers.delete(id);fn();}},
  };
 }
+
+test('new check failures notify once per incident, excluding saved errors and cancellation',async()=>{
+ const f=await fixture(snapshot('idle',{error:'network'}));
+ f.change(snapshot('idle',{error:'network'}));
+ f.change(snapshot('idle',{checking:true,error:'network'}));
+ f.change(snapshot('idle',{enabled:false,error:'network'}));
+ f.change(snapshot('idle',{error:'aborted'}));
+ f.change(snapshot('idle',{checking:true,error:'network'}));
+ assert.deepEqual(f.reports,[]);
+ f.change(snapshot('idle',{error:'network'}));
+ f.change(snapshot('idle',{error:'timeout'}));
+ f.change(snapshot('idle',{checking:true,error:'timeout'}));
+ f.change(snapshot('idle'));
+ f.change(snapshot('idle',{error:'private response text'}));
+ assert.deepEqual(f.reports,[['update-check',true],['update-check',false],['update-check',true]]);
+});
+
+test('a failed download and its final check snapshot share one installation error',async()=>{
+ const f=await fixture(snapshot('rollback'));
+ f.change(snapshot('rollback'));
+ assert.deepEqual(f.reports,[]);
+ const failure={phase:'failed',version,error:'signature'};
+ f.change(snapshot('downloading',{checking:true}));
+ f.change(snapshot('failed',{checking:true,installation:failure}));
+ f.change(snapshot('failed',{installation:failure,error:'signature'}));
+ f.change(snapshot('failed',{installation:failure,error:'signature'}));
+ assert.deepEqual(f.reports,[['update-install',true]]);
+ f.change(snapshot('ready'));
+ f.change(snapshot('rollback'));
+ f.change(snapshot('rollback'));
+ assert.deepEqual(f.reports,[['update-install',true],['update-install',false],['update-install',true]]);
+});
+
+test('desktop bridge failures use fixed error codes and successful retries resolve them',async()=>{
+ const fail=async()=>{throw Error('sensitive detail');};
+ const f=await fixture(snapshot('idle'),{checkUpdates:fail,installUpdate:fail});
+ await f.get('check-updates').onclick();
+ f.desktop.checkUpdates=async()=>snapshot('idle');
+ await f.get('check-updates').onclick();
+ await f.get('update-action').onclick();
+ f.desktop.installUpdate=async()=>snapshot('ready');
+ await f.get('update-action').onclick();
+ assert.deepEqual(f.reports,[['update-check',true],['update-check',false],['update-install',true],['update-install',false]]);
+});
+
+test('update bridge cancellations and errors superseded by a completed update stay quiet',async()=>{
+ const abort=async()=>{throw Object.assign(Error('cancelled'),{name:'AbortError'});};
+ const f=await fixture(snapshot('idle'),{checkUpdates:abort,installUpdate:abort});
+ await f.get('check-updates').onclick();
+ await f.get('update-action').onclick();
+ const pending=Promise.withResolvers();
+ f.desktop.checkUpdates=()=>pending.promise;
+ const task=f.get('check-updates').onclick();
+ f.change(snapshot('ready'));
+ pending.reject(Error('stale'));
+ await task;
+ assert.deepEqual(f.reports,[]);
+});
+
+test('failed restart or settings IPC notifies but an occupied application does not',async()=>{
+ const fail=async()=>{throw Error('private details');};
+ const f=await fixture(snapshot('ready'),{enableUpdates:fail,restartForUpdate:async()=>({error:'busy'})});
+ const settings=f.get('automatic-updates');
+ settings.checked=false;
+ await settings.onchange();
+ f.desktop.enableUpdates=async enabled=>snapshot('ready',{enabled});
+ settings.checked=false;
+ await settings.onchange();
+ await f.get('update-action').onclick();
+ assert.deepEqual(f.reports,[['update-check',true],['update-check',false]]);
+ f.desktop.restartForUpdate=fail;
+ await f.get('update-action').onclick();
+ assert.deepEqual(f.reports.at(-1),['update-install',true]);
+});
 
 test('ready prompt names its installed version, defaults focus to Later and highlights the explicit restart',()=>{
  const markup=html.match(/<dialog id="update-ready-dialog"[\s\S]*?<\/dialog>/)[0];
@@ -117,6 +192,24 @@ test('a public preview with no newer stable release explains its state without a
   f.change(snapshot('idle',{available:null,error}));
   assert.equal(f.get('view-release').hidden,false);
   assert.doesNotMatch(f.get('update-status').textContent,/授权|令牌|私库|登录/);
+ }
+});
+
+test('the first check and connection failures describe the update service across both sources',()=>{
+ const checking=describe(snapshot('idle',{checking:true,available:null}));
+ assert.equal(checking.detail,'正在连接更新服务');
+ const messages={network:'暂时无法连接更新服务',timeout:'连接更新服务超时','rate-limit':'更新请求过于频繁',access:'暂时无法读取发布信息'};
+ for(const [error,message] of Object.entries(messages)){
+  const failed=describe(snapshot('idle',{error,available:null}));
+  assert.equal(failed.status,message);
+ }
+});
+
+test('download errors cover both sources without attributing a failed mirror to GitHub',()=>{
+ for(const error of ['network','timeout','rate-limit','access']){
+  const failed=describe(snapshot('failed',{error}));
+  assert.match(failed.detail,/更新/);
+  assert.doesNotMatch(failed.detail,/GitHub|ghproxy/);
  }
 });
 

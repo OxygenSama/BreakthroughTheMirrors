@@ -8,7 +8,7 @@ prepareVault();
 const runtime = require('electron');
 const target = path.join(path.dirname(runtime), 'BreakthroughTheMirrors.exe');
 const iconPath = path.join(__dirname, 'app.ico');
-const inputs = [runtime, iconPath, __filename];
+const inputs = [runtime, iconPath, __filename, require.resolve('../package.json')];
 const existing = fs.statSync(target, { throwIfNoEntry: false });
 
 if (!existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeMs)) {
@@ -20,16 +20,14 @@ if (!existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeM
   const [version] = Resource.VersionInfo.fromEntries(resources.entries);
   const language = { lang: 1033, codepage: 1200 };
   const distribution = process.argv.includes('--distribution');
-  if (distribution) {
-    const release = require('../package.json').version;
-    version.setFileVersion(release, language.lang);
-    version.setProductVersion(release, language.lang);
-  }
+  const release = require('../package.json').version;
+  version.setFileVersion(release, language.lang);
+  version.setProductVersion(release, language.lang);
   version.setStringValues(language, {
     ...version.getStringValues(language),
     ...(distribution ? {CompanyName:'破镜'} : {}),
-    FileDescription: '破镜',
-    ProductName: '破镜',
+    FileDescription: distribution ? '破镜' : '破镜 开发版',
+    ProductName: distribution ? '破镜' : '破镜 开发版',
     InternalName: 'BreakthroughTheMirrors',
     OriginalFilename: path.basename(target),
   });

@@ -79,6 +79,25 @@ async function fixture(ids=[]){
  };
 }
 
+test('an unattended restart leaves API edits, open papers and a pending login alone',async()=>{
+ const f=await fixture();
+ const prepare=()=>f.context.window.pojingPrepareRestart(true);
+ f.context.hasUnsavedConnection=()=>true;
+ assert.equal(await prepare(),false);
+ f.context.hasUnsavedConnection=()=>false;
+ for(const id of ['#homework-plan-dialog','#homework-overwrite-dialog']){
+  f.$(id).open=true;
+  assert.equal(await prepare(),false);
+  f.$(id).open=false;
+ }
+ f.state.sessionRestore={pending:true};
+ assert.equal(await prepare(),false);
+ f.state.sessionRestore.pending=false;
+ f.write('待发送草稿');
+ assert.equal(await prepare(),true);
+ assert.equal(f.saved()[0].draftText,'待发送草稿');
+});
+
 test('a newly detected paper awaiting its start delay defers the update prompt and relaunch',async()=>{
  const f=await fixture();
  f.context.homeworkScheduledStart=true;

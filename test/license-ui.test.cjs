@@ -69,6 +69,8 @@ test('both scrollable documents share their full sources and one explicit accept
  assert.match(read('public/conversation.css'),/\.about-card \.about-scroll\s*\{[^}]*max-block-size:/);
  assert.match(read('public/style.css'),/\.about-scroll\s*\{[^}]*overflow: hidden auto;[^}]*overscroll-behavior-y: contain/);
  assert.match(terms.html,/仅限非商业用途.*分发或对外提供在线服务.*同一协议公开完整源码.*个人自用.*无需公开/);
+ assert.match(terms.html,/优先直连 GitHub.*网络故障.*gh-proxy\.com 仅用于查询公开版本和更新包信息/);
+ assert.match(terms.html,/ghproxy\.net 仅用于下载公开更新包.*IP 地址和请求路径.*关闭自动检查更新/);
  const body=Promise.withResolvers(),accept=Promise.withResolvers();
  const f=fixture({readText:()=>body.promise,accept:()=>accept.promise});
  const ready=f.onboard({noticeAccepted:false});

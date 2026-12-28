@@ -39,6 +39,7 @@ test('stopped progress replaces the progress indicator with the failure message'
  };
  const section=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
  vm.runInNewContext(
+  section('function officialExerciseAction(','function officialHomeworkButton(')+
   section('function homeworkStage(','function homeworkCardTitle(')+
   section('function updatePaperMessage(','function showHomeworkJob(')+
   section('function progressMarkup(','function answersMarkup('),context

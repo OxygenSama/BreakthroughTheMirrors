@@ -3,6 +3,44 @@ const {setImmediate:flush}=require('node:timers/promises');
 const {createSpeechDeployment}=require('../lib/speech-deployment.cjs');
 const {createServer}=require('../server.cjs');
 
+function speechUI(api){
+ const nodes=new Map(),reports=[];
+ function $(id){
+  if(!nodes.has(id))nodes.set(id,{
+   classList:{contains:()=>false},addEventListener(){},removeAttribute(){},
+   querySelector:selector=>$(id+' '+selector)
+  });
+  return nodes.get(id);
+ }
+ const context={document:{querySelector:$},clearInterval(){},pojingDesktop:{reportError:(...args)=>reports.push(args)}};
+ require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../public/speech-deployment.js'),'utf8'),context);
+ const ui=context.pojingSpeechUI.create({api,toast(){},showAnimated(){},dismissAnimated(){}});
+ return {reports,$,...ui};
+}
+test('speech notifications ignore prior and stale failures and recover after deployment',()=>{
+ const f=speechUI();
+ const status=(revision,phase)=>({revision,phase,available:true,ready:phase==='ready',message:'private details'});
+ f.sync(status(1,'error'));f.sync(status(1,'error'));
+ f.sync(status(3,'deploying'));f.sync(status(2,'error'));
+ assert.deepEqual(f.reports,[]);
+ f.sync(status(4,'error'));f.sync(status(4,'error'));
+ f.sync(status(5,'deploying'));f.sync(status(6,'ready'));
+ f.sync(status(7,'idle'));f.sync(status(8,'prompt'));f.sync(status(9,'idle'));
+ assert.deepEqual(f.reports,[['speech',true],['speech',false]]);
+});
+test('speech request errors notify without replaying private details or a user cancellation',async()=>{
+ let failure=Object.assign(Error('cancelled'),{name:'AbortError'});
+ const f=speechUI(async()=>{if(failure)throw failure;return {revision:2,phase:'ready',ready:true};});
+ f.sync({revision:1,phase:'prompt',available:true,required:true});
+ await f.$('#speech-later').onclick();
+ assert.deepEqual(f.reports,[]);
+ failure=Error('private response');
+ await f.$('#speech-deploy').onclick();
+ await assert.rejects(f.refresh(),/private response/);
+ failure=null;await f.refresh();
+ assert.deepEqual(f.reports,[['speech',true],['speech',false]]);
+});
+
 function fixture(t,{ready=false,fail=false}={}){
  let now=20000,started=0;
  const states=[],download=Promise.withResolvers();

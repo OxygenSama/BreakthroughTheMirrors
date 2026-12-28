@@ -36,7 +36,9 @@ test('homework card uses the five states and only offers takeover for a paper al
   const html=ui.pendingHomeworkMarkup(homework,job);
   assert.match(html,new RegExp('data-tone="'+tone+'">'+label));
   assert.match(html,/练习 &lt;甲&gt;/);
-  assert.equal((html.match(/<button\b/g)||[]).length,homework.status==='in-progress'?2:1);
+  const available=!ui.homeworkNotOpen(homework);
+  assert.equal(html.includes('data-homework-official="7:23">官方页面'),available);
+  assert.equal((html.match(/<button\b/g)||[]).length,(available?2:1)+Number(homework.status==='in-progress'));
   if(homework.status==='in-progress')assert.match(html,/class="primary" [^>]*data-homework-adopt="7:23">接管答题/);
   assert.match(html,/>作业详情<\/button>/);
  }
@@ -76,6 +78,30 @@ test('preview and external start states keep automatic actions separate',()=>{
  assert.equal(ui.homeworkManualAction(item,{status:'external'}),'继续手动答题');
  assert.equal(ui.homeworkPrimaryAction({...item,locked:true},null),null);
  assert.equal(ui.homeworkManualAction({...item,locked:true},null),null);
+});
+
+test('a failed start changes to explicit management only when a later receipt confirms it',async()=>{
+ const ui=cardContext();
+ const item={id:'7:24',type:5,title:'试卷',status:'pending',officialAction:'start'};
+ const failure={id:item.id,status:'error',failureStage:'start',officialAction:'start',startUnconfirmed:true};
+ const confirmed={id:item.id,status:'external',officialHandoff:true,appStarted:false};
+ assert.match(ui.pendingHomeworkMarkup(item,failure),/data-tone="error">失败/);
+ assert.doesNotMatch(ui.homeworkListActions(item,failure),/data-homework-adopt/);
+ assert.equal(ui.homeworkPrimaryAction(item,failure).route,'refresh');
+ assert.match(ui.homeworkListActions(item,confirmed),/托管答题/);
+ assert.equal(ui.canTakeOver({...item,officialAction:'only'},confirmed),false);
+ const previews=[];
+ Object.assign(ui,{state:{profile:{id:'7'}},homeworkJobs:[failure],planItem:item,planRevision:3,
+  homeworkPreview:{officialAction:'start'},homeworkPreviewRequest:null,showHomeworkJob(){},renderHomework(){},
+  homeworkJobFor:()=>ui.homeworkJobs[0],$:()=>({open:true}),api:async()=>({jobs:[confirmed]}),
+  loadHomeworkPreview:(item,revision,options)=>previews.push([item.id,revision,options.refresh])
+ });
+ vm.runInContext(section('const homeworkPolicyNotices=', 'async function notifyHomeworkPolicyChange('),ui);
+ await ui.loadHomeworkJobs({local:true});
+ await ui.loadHomeworkJobs({local:true});
+ assert.deepEqual(previews,[[item.id,3,true]]);
+ assert.equal(item.status,'in-progress');
+ assert.equal(item.officialAction,undefined);
 });
 
 test('question preview is a read-only request and ignores the previous detail after navigation',async()=>{

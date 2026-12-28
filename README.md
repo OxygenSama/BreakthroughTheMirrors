@@ -7,13 +7,14 @@
 <p align="center">一个更高效的雨课堂第三方客户端</p>
 
 <p align="center">
-  <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/releases/tag/v1.0.0"><img alt="破镜 1.0.0 正式版" src="https://img.shields.io/badge/正式版-v1.0.0-3776ad"></a>
+  <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/releases/tag/v1.1.0"><img alt="破镜 1.1.0 正式版" src="https://img.shields.io/badge/正式版-v1.1.0-3776ad"></a>
+  <img alt="源码版本 1.1.0" src="https://img.shields.io/badge/源码-v1.1.0-64748b">
   <img alt="Windows 10 及以上 x64" src="https://img.shields.io/badge/Windows-10%2B%20x64-2879bf">
   <a href="LICENSE"><img alt="许可 仅限非商业用途" src="https://img.shields.io/badge/许可-仅限非商业用途-397e75"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/releases/download/v1.0.0/BreakthroughTheMirrors-1.0.0-win-x64-Setup.exe">下载 Windows 安装包</a> ·
+  <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/releases/download/v1.1.0/BreakthroughTheMirrors-1.1.0-win-x64-Setup.exe">下载 Windows 安装包</a> ·
   <a href="docs/使用说明.md">使用说明</a> ·
   <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/issues">反馈问题</a> ·
   <a href="#sponsor">赞助</a>
@@ -64,6 +65,10 @@ Set-Location BreakthroughTheMirrors
 npm.cmd ci
 npm.cmd start
 ```
+
+从源码启动时，标题栏会标明「开发版」。开发版的登录、API 连接和设置保存在 `%APPDATA%\破镜-开发版`，与正式版分开。首次使用需要重新登录。「开发版开机自启动」默认关闭，打开后会在登录 Windows 时从本地项目启动并最小化到托盘。开发版可以检查更新，运行的始终是本地源码。
+
+用 `npm.cmd run restart:dev` 重启开发版。要直接回到作业列表，运行 `npm.cmd run restart:dev -- --homework`。有任务在运行、正在编辑试卷或设置尚未保存时，命令会保留当前窗口。
 
 运行测试用 `npm.cmd test`。制作安装包需要 NSIS 3，安装后运行 `npm.cmd run build:installer`。
 

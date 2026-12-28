@@ -35,7 +35,8 @@ async function failedDiscovery(t,{lostReceipt=false,refreshScan}={}){
  function refresh(props){items=props===null?[]:[{...item,...props}];return runner.observe({items});}
  refresh();
  await runner.pump();
- assert.equal(runner.status()[0].retryAt,detectedAt+5000);
+ assert.equal(runner.status()[0][lostReceipt?'receiptCheckAt':'retryAt'],detectedAt+5000);
+ if(lostReceipt)assert.equal(runner.status()[0].retryAt,undefined);
  return {runner,policy,item,login,calls,policies,refresh,async tick(elapsed){clock=detectedAt+elapsed;await runner.pump();}};
 }
 
@@ -141,8 +142,11 @@ test('a failed pre-start request retries twice and remains manually retryable',a
  const f=fixture(t,{startFailure:true});await f.runner.requestStart(f.item);for(const ms of [5000,15000]){f.advance(ms);await f.runner.pump();}
  assert.equal(f.counts.starts,0);assert.equal(f.job.autoRetries,2);assert.equal(f.job.canRetry,true);await f.runner.retry(f.item.id);await f.runner.pump();assert.equal(f.counts.starts,1);assert.equal(f.job.savedVerified,true);
 });
-test('lost start response is reconciled without a duplicate start or external classification',async t=>{
- const f=fixture(t,{lostStart:true});await f.runner.requestStart(f.item);assert.equal(f.job.startRequestSent,true);f.advance(5000);await f.runner.pump();assert.equal(f.counts.starts,1);assert.equal(f.job.appStarted,true);assert.equal(f.job.savedVerified,true);
+test('a lost receipt that later confirms a start still needs an explicit takeover',async t=>{
+ const f=fixture(t,{lostStart:true});await f.runner.requestStart(f.item);assert.equal(f.job.startRequestSent,true);f.advance(5000);await f.runner.pump();assert.equal(f.counts.starts,1);
+ assert.equal(f.job.status,'external');assert.equal(f.job.officialHandoff,true);
+ assert.equal(f.job.appStarted,false);assert.equal(f.job.savedVerified,false);
+ assert.equal(f.counts.answers,0);
 });
 test('save retries retain generated results instead of charging for generation again',async t=>{
  const f=fixture(t,{saveFailure:true});await f.runner.requestStart(f.item);await f.runner.pump();for(const ms of [5000,15000]){f.advance(ms);await f.runner.pump();}

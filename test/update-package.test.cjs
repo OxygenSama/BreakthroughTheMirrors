@@ -80,7 +80,8 @@ test('packaging selects only audited application files and omits tests and publi
   const files = new Map(['LICENSE','package.json','server.cjs','electron/main.cjs','electron/preload.cjs',
     'public/index.html','public/app.js','lib/update-key.cjs','scripts/publisher.cjs','test/fixture.cjs',
     'docs/logo.png','docs/wechat-tip.png','docs/使用说明.md','README.md',
-    'electron/vault.exe','native/Vault.cs','profile.enc','electron/prepare-runtime.cjs','electron/launch.cjs']
+    'electron/vault.exe','native/Vault.cs','profile.enc','electron/prepare-runtime.cjs','electron/launch.cjs',
+    'electron/dev-notification-link.cjs','scripts/dev-restart.cjs']
     .map(name => [name, Buffer.from(name)]));
   assert.deepEqual([...appFiles(files).keys()], [...files.keys()].slice(0, 8));
   const noLicense=new Map(files);

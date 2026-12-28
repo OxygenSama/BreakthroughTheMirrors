@@ -40,14 +40,14 @@ function classroom(t){
  return {p,posts,decks,open,hello};
 }
 
-async function service(t,{submit='on',solve}={}){
+async function service(t,{submit='on',solve,desktopAlerts}={}){
  const fixture=classroom(t),{p}=fixture,calls=[];
  t.mock.method(Connections.prototype,'solve',async problem=>{
   calls.push(problem.body);
   if(solve)return solve(problem);
   return {answers:[problem.options.find(item=>item.content==='right').label]};
  });
- const app=createServer({port:0,platform:p,getAutomationSettings:()=>({
+ const app=createServer({port:0,platform:p,desktopAlerts,getAutomationSettings:()=>({
   automation:true,courseAIPolicies:{1:{3:{generate:'on',submit}}}
  })});
  const base=await app.start();
@@ -288,6 +288,20 @@ test('automatic submissions need both a live socket and a confirmed classroom ha
  hello();
  assert.equal((await send()).accepted,true);
  assert.equal(posts.length,1);
+});
+
+test('a failed delayed submission notifies the desktop after the answer response',async t=>{
+ const events=[];
+ const desktopAlerts={setOwner(){},report:(...data)=>events.push(data)};
+ const {p,automatic}=await service(t,{submit:'1min',desktopAlerts});
+ t.mock.method(p,'answer',async()=>{throw Error('private classroom response');});
+ t.mock.timers.enable({apis:['setTimeout']});
+ p.handle(publish());
+ assert.deepEqual((await automatic()).body.answers,['A']);
+ assert.deepEqual(events,[]);
+ t.mock.timers.tick(60000);
+ await turn();
+ assert.deepEqual(events,[['answer-submit',true,'7']]);
 });
 
 for(const mode of ['offline','handshaking','reconnected']){

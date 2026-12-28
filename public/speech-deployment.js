@@ -4,6 +4,12 @@
   const dialog=$('#speech-dialog'),confirm=$('#speech-deploy'),later=$('#speech-later'),count=$('#speech-countdown');
   const setting=$('#speech-setting-deploy');
   let live=null,source=null,busy=false,timer=0,hiddenUntilChange=false;
+  let reported=false;
+  function report(active){
+   if(reported===active)return;
+   reported=active;
+   root.pojingDesktop?.reportError?.('speech',active);
+  }
   function progress(scope,status){
    const container=$('#speech-'+scope+'-progress'),bar=container.querySelector('progress');
    const data=status.progress;
@@ -61,13 +67,23 @@
   }
   function sync(status){
    if(!status||live&&live.revision>status.revision)return;
+   if(status.phase==='error'){
+    if(live&&live.phase!=='error')report(true);
+   }else if(status.ready||status.phase==='idle')report(false);
    if(live?.phase!==status.phase)hiddenUntilChange=false;
    live=status;
    if(status.required&&!hiddenUntilChange)source='homework';
    if(source==='course'&&status.phase==='prompt')source='homework';
    paint();
   }
-  async function refresh(){sync(await api('/speech-deployment'));}
+  async function refresh(){
+   const previous=live;
+   try{sync(await api('/speech-deployment'));}
+   catch(error){
+    if(previous===live&&error?.name!=='AbortError'&&error?.code!=='aborted')report(true);
+    throw error;
+   }
+  }
   async function offer(valid){
    await refresh();
    if(!valid()||!live?.available||live.ready||live.phase==='deploying'||source)return false;
@@ -83,7 +99,11 @@
    busy=true;paint();
    try{
     sync(await api('/speech-deployment',{action:type,revision:status.revision}));
-   }catch(error){toast(error.message);}
+   }catch(error){
+    if(error?.name==='AbortError'||error?.code==='aborted')return;
+    if(type==='deploy'&&status===live)report(true);
+    toast(error.message);
+   }
    finally{busy=false;paint();}
   }
   setting.onclick=()=>{

@@ -110,7 +110,7 @@ test('official course logs recover an active V3 room missing from the homepage l
    {type:14,courseware_id:81,title:'正在授课',is_finished:false,attend_status:0},
    {type:14,courseware_id:82,title:'已完成',is_finished:true,attend_status:1},
    {type:6,courseware_id:89,title:'课程公告',start_time:1760000000,publish_time:1750000000},
-   {type:9,courseware_id:90,title:'新版公告'},
+   {type:9,courseware_id:90,title:'新<span>版</span>公告',content:{html:'请<b>及时</b>查看'}},
    {type:9,courseware_id:91,title:'课程通知'},
   ]}});
   if(url.includes('/link/notice?classroom_id=31&notice_id=89&is_teacher=0'))return response({errcode:0,data:{content:'<p>公告正文</p>'}});
@@ -134,9 +134,11 @@ test('official course logs recover an active V3 room missing from the homepage l
  assert.deepEqual(list.map(({id,rawJoined,source})=>[id,rawJoined,source]),[['81',false,'course-log']]);
  assert.deepEqual(platform.publicCourseNotices().map(item=>item.title),['课程公告','新版公告','课程通知']);
  assert.equal(platform.publicCourseNotices()[0].at,1750000000000);
+ assert.equal(platform.publicCourseNotices()[1].description,'请及时查看');
+ assert.equal(platform.publicCourseNotices()[1].descriptionFormat,2);
  assert.equal((await platform.courseNoticeDetail('announcement:31:89')).description,'公告正文');
  assert.equal((await platform.courseNoticeDetail('announcement:31:90')).description,'新版正文');
- assert.equal((await platform.courseNoticeDetail('announcement:31:91')).description,'第一段\n 第二段');
+ assert.equal((await platform.courseNoticeDetail('announcement:31:91')).description,'第一段\n第二段');
  await assert.rejects(platform.courseNoticeDetail('announcement:99:89'),error=>error.code===404);
  assert.equal(calls.filter(call=>call.url.includes('/v/discussion/')).length,3);
  assert(calls.every(call=>call.method==='GET'));

@@ -36,7 +36,10 @@ function clearDraft(lessonId,problemId,revision){
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function safeImage(s){try{const u=new URL(s,location.origin);return u.protocol==='https:'||u.origin===location.origin||/^data:image\/(png|jpeg|webp|gif);base64,/i.test(s)?s:'';}catch{return '';}}
 const toastQueue=window.pojingMotion.createToasts($('#toast-stack'),{reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches});
-function toast(message){toastQueue.push(message);}
+function toast(message,errorCode){
+ toastQueue.push(message);
+ if(errorCode)globalThis.pojingDesktop?.reportError?.(errorCode,'once');
+}
 async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.status=response.status;error.code=result.code??response.status;error.retryAt=result.retryAt;error.unconfirmed=result.unconfirmed===true;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
 function refreshDelay(minimumMs,jitterMs=minimumMs/5){
  return minimumMs+Math.floor(Math.random()*jitterMs);
@@ -69,11 +72,19 @@ function task(fn){return async event=>{
  const feedback=button&&!navigation&&!button.classList.contains?.('refresh-button');
  if(feedback){button.disabled=true;button.classList.add('is-loading');button.textContent=button.id==='ai-test'?'连接测试中…':'处理中…';}
  try{await fn(event);}
- catch(error){toast(error.message);}
+ catch(error){
+  if(error.name!=='AbortError')toast(error.message,error.desktopReported?null:error.desktopCode||'operation');
+ }
  finally{if(navigation)navigationPending.delete(button);if(feedback){button.disabled=false;button.classList.remove('is-loading');button.innerHTML=old;}}
 };}
 function tab(name){
  const previous=$('.page:not(.hidden)'),changed=previous?.id!==name;
+ const fromOfficial=changed&&previous?.id==='official-page'&&officialHomework;
+ const returning=fromOfficial&&name==='homework-page'&&fromOfficial.owner===state.profile?.id;
+ if(fromOfficial){officialHomework=null;courseOpening++;}
+ if(changed&&previous?.id==='homework-page'&&name!=='official-page'){
+  homeworkOpening?.controller.abort();homeworkOpening=null;
+ }
  if(changed&&previous?.id==='classroom')setRoomInteraction(false);
  if(changed&&previous?.id==='ai-chat-page')resetChatMenu();
  if(changed)previous?.getAnimations().forEach(animation=>animation.cancel());
@@ -96,12 +107,15 @@ function tab(name){
   document.getElementById(name)?.animate([{opacity:.4,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:460,easing:'cubic-bezier(.22,.65,.3,1)'});
  }
  if(name==='classroom'&&state.profile){loadAllCourses({quiet:true});loadHomework({quiet:true});}
- if(name==='homework-page'&&state.profile)loadHomework({quiet:true});
+ if(name==='homework-page'&&state.profile){
+  if(returning)restoreOfficialHomework(fromOfficial);
+  loadHomework({quiet:true,force:!!returning});
+ }
 }
 const navigationItems = $$('#primary-navigation .nav');
 let selectedNavigationIndex = 0;
 function updateSidebar(pageName) {
- const activeTab = pageName === 'official-page' ? 'classroom' : pageName;
+ const activeTab = pageName === 'official-page' ? officialHomework?'homework-page':'classroom' : pageName;
  const index = navigationItems.findIndex(item => item.dataset.tab === activeTab);
  if (index < 0) return;
  for (const [position, item] of navigationItems.entries()) {
@@ -292,6 +306,12 @@ function render(next,{reloadAvatar=false}={}){
  }
  state=next;
  if(previousUser!==state.profile?.id){
+ if(officialHomework||homeworkOpening){
+  ++courseOpening;
+  homeworkOpening?.controller.abort();homeworkOpening=null;
+  homeworkPreviewRequest?.abort();homeworkPreviewRequest=null;
+  window.pojingDesktop?.hideCourse();
+ }
  connectionWrite=null;
  cancelConnectionTest();
  connectionDelete=null;
@@ -365,10 +385,12 @@ slideDownload.onclick=async()=>{
  try{
   const result=await window.pojingDesktop.exportSlides({lessonId:lesson.id,presentationId:lesson.presentationId});
   toast('已保存 '+result.file.split(/[\\/]/).at(-1)+(result.missing?'，'+result.missing+' 页无图片':''));
- }catch(error){toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /,''));}
+ }catch(error){toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /,''),'slides');}
  finally{slideDownloading=false;slideDownload.textContent='下载 PDF';renderSlides();}
 };
 function renderRoomConnection(connection){
+ if(['connected','reconnect-exhausted','missing-token'].includes(connection))
+  globalThis.pojingDesktop?.reportError?.('classroom',connection!=='connected');
  const label={'reconnect-exhausted':'实时连接已中断，可重新连接',connected:'实时连接正常',connecting:'正在连接课堂','missing-token':'课堂连接失败',reconnecting:'课堂连接中断，正在重连'}[connection]||'实时连接已断开';
  $('#room-reconnect').hidden=connection!=='reconnect-exhausted';
  const marker=$('#room-status');
@@ -400,6 +422,7 @@ async function showSlide(url,title,lessonId,deckId,index,version){
   try{await image.decode();frame.append(image);}catch{}
  }
  if(version!==slideVersion||state.lesson?.id!==lessonId)return;
+ if(url)globalThis.pojingDesktop?.reportError?.('slides',!frame.firstChild);
  if(!frame.firstChild){
   const message=document.createElement('div');
   message.className='empty';
@@ -794,9 +817,13 @@ function renderProblems(){
    clearDraft(room.id,problem.id,revision);
    const live=state.lesson.problems.find(item=>item.id===problem.id);
    if(live){live.submitted=true;live.submittedAnswer??=submittedAnswer;renderProblems();}
+   globalThis.pojingDesktop?.reportError?.('answer-submit',false,String(problem.id));
    toast('答案已提交');
   }catch(error){
-   if(currentQuestion())toast(error.message);
+   if(currentQuestion()){
+    globalThis.pojingDesktop?.reportError?.('answer-submit',true,String(problem.id));
+    toast(error.message);
+   }
   }finally{if(button.isConnected)button.disabled=false;}
  };
 }
@@ -807,6 +834,7 @@ async function refresh({checkin=true}={}){
  if(delayed)delayedCheckins.cancel();
  try{
   const result=await api('/lessons');if(liveRequest!==request||owner!==state.profile?.id)return;if(result.notices?.length)recordCourseNotices(result.notices);const lessons=sortLiveLessons(result.lessons);activeLessons=lessons;
+  globalThis.pojingDesktop?.reportError?.('classroom-list',false);
   const grid=$('#lessons'),lessonSignature=JSON.stringify(lessons.map(({id,name,teacher})=>[id,name,teacher]));
   $('#lesson-count').textContent=lessons.length;
   if(grid.dataset.signature!==lessonSignature){
@@ -868,6 +896,12 @@ async function refresh({checkin=true}={}){
     syncEnterButtons();
    }
   }
+ }catch(error){
+  if(liveRequest===request&&owner===state.profile?.id&&error.code!==401){
+   globalThis.pojingDesktop?.reportError?.('classroom-list',true);
+   error.desktopReported=true;
+  }
+  throw error;
  }finally{
   if(liveRequest===request){
    liveRequest=null;
@@ -905,6 +939,7 @@ function reportCheckin(id,error,{name}={}){
  const outcome=requiresScan?'scan':error?.unconfirmed?'unconfirmed':error?'failure':'success';
  const reported=checkinNotices.get(id)??new Set();
  if(reported.has(outcome))return;
+ if(error)globalThis.pojingDesktop?.reportError?.(requiresScan?'checkin-scan':error.unconfirmed?'checkin-receipt':'checkin','once',String(id));
  reported.add(outcome);
  checkinNotices.set(id,reported);
  const lessonName=name||activeLessons.find(lesson=>String(lesson.id)===id)?.name;
@@ -913,7 +948,7 @@ function reportCheckin(id,error,{name}={}){
 function showEnterError(id,error){
  if(error.code!==50070)classroomEntryErrors.add(String(id));
  if(error.checkinFailed||error.code===50070)reportCheckin(String(id),error);
- else toast(error.message);
+ else toast(error.message,'classroom');
  syncEnterButtons();
 }
 function syncEnterButtons(){
@@ -1029,7 +1064,12 @@ async function generateQr(){
    if(result.status==='expired'){qrExpired('二维码已过期');return;}
    await new Promise(resolve=>setTimeout(resolve,1700));
   }
- }catch(error){if(generation===pollGeneration&&$('#login-dialog').open)qrExpired(error.message);}
+ }catch(error){
+  if(generation===pollGeneration&&$('#login-dialog').open){
+   globalThis.pojingDesktop?.reportError?.('login','once');
+   qrExpired(error.message);
+  }
+ }
  finally{if(generation===pollGeneration)qrGenerating=false;}
 }
 $('#rain-node').onchange=loginNodeChanged;
@@ -1119,7 +1159,7 @@ $('#room-reconnect').onclick=async()=>{
   const next=await api('/room/refresh',{id,owner});
   if(state.profile?.id===owner&&state.lesson?.id===id)render(next);
  }catch(error){
-  if(state.profile?.id===owner&&state.lesson?.id===id)toast(error.message);
+  if(state.profile?.id===owner&&state.lesson?.id===id)toast(error.message,'classroom');
  }finally{button.disabled=false;}
 };
 $('#leave').onclick=task(async()=>{
@@ -1181,12 +1221,13 @@ async function start(){
   renderRoomConnection('reconnecting');
  };
  updateCanPrompt=true;
+ if(runtimeInfo?.development&&runtimeInfo.openHomework)tab('homework-page');
  if(runtimeInfo?.updates)window.pojingUpdates.bind({desktop:window.pojingDesktop,toast,showAnimated,dismissAnimated,canPromptUpdate,hasUnsavedConnection});
 }
 let legacySettings={};try{legacySettings=JSON.parse(localStorage.getItem('pojing-settings')||'{}');}catch{}
 let settings=window.pojingSettings.mergeSettings(legacySettings,window.pojingDesktop?.initialSettings);
 if(!settings.automation){settings.checkin='off';settings.automation=true;}
-window.pojingDesktop?.onSettingsError?.(()=>toast('保存设置失败，请检查文件占用。'));
+window.pojingDesktop?.onSettingsError?.(()=>toast('保存设置失败，请检查文件占用。','settings'));
 
 function renderSettings(){
  applyAppearance();
@@ -1201,10 +1242,10 @@ function saveSettings(){
  renderSettings();
  if(!key)return;
  if(window.pojingDesktop?.saveUserSettings){
-  window.pojingDesktop.saveUserSettings(settings).catch(error=>toast('设置保存失败：'+error.message));
+  window.pojingDesktop.saveUserSettings(settings).catch(error=>toast('设置保存失败：'+error.message,'settings'));
  }else{
   try{localStorage.setItem('pojing-settings',JSON.stringify(settings));}
-  catch{toast('无法在浏览器中保存设置。');}
+  catch{toast('无法在浏览器中保存设置。','settings');}
  }
 }
 const appearanceMedia=matchMedia('(prefers-color-scheme: dark)');
@@ -1244,7 +1285,7 @@ async function syncGlass(value,revision){
   catch(error){
    if(revision!==appearanceRevision)return;
    requestedAppearance=null;
-   toast(error.message);
+   toast(error.message,'settings');
   }
   if(revision!==appearanceRevision)return;
   if(root.classList.contains('glass-enabled')!==value.glass)changingPalette(root);
@@ -1321,6 +1362,10 @@ async function solveAI(id,{automatic=false,submit=false,supplement}={}){
    submit,automatic,...(supplement?{supplement:{image:supplement.image}}:{})
   });
   if(aiRequestKey(id)!==request||aiRequests.get(request)!==operation)return;
+  const ref=String(id);
+  globalThis.pojingDesktop?.reportError?.('answer',false,ref);
+  globalThis.pojingDesktop?.reportError?.('answer-submit',!!result.submissionError,ref);
+  globalThis.pojingDesktop?.reportError?.('search',result.searchStatus==='failed',ref);
   // The same result can arrive over the event stream before this HTTP response.
   if(supplement||!state.lesson.aiAnswers?.some(entry=>matches(entry)&&entry.result)){
    state.lesson.aiAnswers=[...(state.lesson.aiAnswers||[]).filter(entry=>entry.problemId!==id),{problemId:id,questionRevision,result}];
@@ -1330,7 +1375,10 @@ async function solveAI(id,{automatic=false,submit=false,supplement}={}){
    if(aiFilled)saveDraft(room.id,id,draft,questionRevision);
   }
  }catch(error){
-  if(aiRequestKey(id)===request&&aiRequests.get(request)===operation)aiAttempted.set(request,{message:error.message||'AI 未能生成答案',searchStatus:error.searchStatus});
+  if(aiRequestKey(id)===request&&aiRequests.get(request)===operation){
+   aiAttempted.set(request,{message:error.message||'AI 未能生成答案',searchStatus:error.searchStatus});
+   if(error.name!=='AbortError')globalThis.pojingDesktop?.reportError?.(error.searchStatus==='failed'?'search':'answer',true,String(id));
+  }
  }finally{
   if(supplement)supplement.sending=false;
   if(aiRequests.get(request)===operation){
@@ -1474,6 +1522,7 @@ async function writeConnection(action,values){
  }catch(error){
   if(connectionWrite!==operation||state.profile?.id!==owner)return false;
   if(action==='select')$('#ai-connections').value=savedConnection?.id||'';
+  error.desktopCode='connection';
   throw error;
  }finally{
   if(connectionWrite===operation){
@@ -1499,15 +1548,21 @@ $('#ai-test').onclick=task(async()=>{
   if(result.connected){toast('全部 '+result.models.length+' 个模型连接成功');return;}
   const failures=result.models.filter(model=>!model.connected);
   const summary=failures.length===result.models.length?'连接测试失败，所有模型均未通过':'部分模型连接失败';
-  toast(summary+'：'+failures.map(model=>model.model+'（'+model.error+'）').join('、'));
+  toast(summary+'：'+failures.map(model=>model.model+'（'+model.error+'）').join('、'),'connection');
  }catch(error){
-  if(connectionTest===operation&&state.profile?.id===values.owner)throw error;
+  if(connectionTest===operation&&state.profile?.id===values.owner){error.desktopCode='connection';throw error;}
  }finally{if(connectionTest===operation)connectionTest=null;}
 });
 
 const runtimeInfo=window.pojingDesktop?.runtimeInfo;
 if(runtimeInfo?.version)$('#about-version').textContent=runtimeInfo.version;
-$('#about-preview').hidden=runtimeInfo?.preview!==true;
+if(runtimeInfo?.development){
+ document.title=runtimeInfo.windowTitle;
+ $('#window-name').textContent=runtimeInfo.windowTitle;
+ $('#startup-setting-label').textContent='开发版开机自启动';
+ $('#about-preview').textContent='开发版';
+}
+$('#about-preview').hidden=!runtimeInfo?.development&&runtimeInfo?.preview!==true;
 
 let connectionData={connections:[]};
 function editConnection(connection){
@@ -1561,13 +1616,13 @@ async function initDesktop(){
  const folder=$('#slide-folder-path');
  const showFolder=async choose=>{folder.textContent=await window.pojingDesktop.slideDownloadFolder(choose);folder.title=folder.textContent;};
  try{await showFolder(false);}
- catch{folder.textContent='暂时无法读取课件保存位置';}
+ catch{folder.textContent='暂时无法读取课件保存位置';globalThis.pojingDesktop?.reportError?.('settings','once');}
  $('#slide-folder-setting').classList.remove('hidden');
  let choosingFolder=false;
  $('#slide-folder-choose').onclick=async()=>{
   if(choosingFolder)return;
   choosingFolder=true;
-  try{await showFolder(true);}catch(error){toast(error.message);}
+  try{await showFolder(true);}catch(error){toast(error.message,'settings');}
   finally{choosingFolder=false;}
  };
  systemDark=p.systemDark;
@@ -1584,7 +1639,7 @@ async function initDesktop(){
   if(startup.disabled)return;
   startup.disabled=true;
   try{await window.pojingDesktop.savePreferences({startup:startup.checked});}
-  catch{startup.checked=!startup.checked;toast('无法修改开机启动，请检查系统启动项。');}
+  catch{startup.checked=!startup.checked;toast('无法修改开机启动，请检查系统启动项。','startup');}
   finally{startup.disabled=false;}
  });
  autoLogin.onchange=task(()=>window.pojingDesktop.savePreferences({autoLogin:autoLogin.checked}));
@@ -1642,7 +1697,7 @@ async function expiredSession(){
  if(sessionPrompted)return;
  sessionPrompted=true;
  render(await api('/state'));
- if(!state.profile)toast('登录已过期，请重新登录');
+ if(!state.profile)toast('登录已过期，请重新登录','session');
  else sessionPrompted=false;
 }
 
@@ -1676,6 +1731,7 @@ async function loadLicense(){
   licenseReady=true;
   noticeAccept.disabled=false;
  }catch{
+  globalThis.pojingDesktop?.reportError?.('notice','once');
   copy.textContent=noticeLicense.textContent='未能读取完整的软件许可协议，请重新读取或检查安装文件。';
   noticeRetry.hidden=false;
  }finally{
@@ -1728,6 +1784,7 @@ noticeAccept.onclick=async()=>{
    if(result?.accepted!==true)throw new Error();
   }else localStorage.setItem(consentKey,consentVersion);
  }catch{
+  globalThis.pojingDesktop?.reportError?.('settings','once');
   noticeError.textContent='无法保存同意记录，请检查本机存储权限后重试。';
   noticeError.hidden=false;
   acceptingNotice=false;
@@ -1738,12 +1795,12 @@ noticeAccept.onclick=async()=>{
  try{
   await start();
   if(!state.profile&&!state.sessionRestore?.pending)showLogin();
- }catch(error){toast('启动失败：'+error.message);}
+ }catch(error){toast('启动失败：'+error.message,'application');}
 };
 window.pojingApplicationReady=initDesktop().catch(()=>{
- toast('暂时无法读取本机偏好设置');
+ toast('暂时无法读取本机偏好设置','settings');
  return {noticeAccepted:false};
-}).then(onboard).catch(e=>{toast('启动失败：'+e.message);return false;});
+}).then(onboard).catch(e=>{toast('启动失败：'+e.message,'application');return false;});
 let courseCache=[],courseRequest=null,courseStatus='loading',lastCoursesRead=0,courseRetries=0,courseRetryTimer,courseRetryAt=0;
 function resetCourseLoading(){
  clearTimeout(courseRetryTimer);
@@ -1804,12 +1861,27 @@ function canTakeOver(item,job,previewStatus){
  if(item.completed||homeworkEnded(item,job)||item.canOpen===false||homeworkNotOpen(item)||
     item.status==='submitted'||previewStatus==='submitted'||job?.status==='submitted'||job?.submissionIssue==='uncertain'||
     job?.reviewPending||homeworkProgressStates.has(job?.status)||job?.status==='waiting'||![5,6,9].includes(item.type))return false;
+ if(officialExerciseAction(item,job))return false;
  if(job?.status==='external'||job?.canResume)return true;
  return !job?.appStarted&&[item.status,previewStatus].includes('in-progress');
 }
+function officialExerciseAction(item,job){
+ if(item.completed||item.status==='submitted'||job?.status==='submitted'||homeworkEnded(item,job)||homeworkNotOpen(item))return null;
+ if(job?.status==='external'&&job.officialHandoff&&item.officialAction==='start')return null;
+ return job?.officialAction||(!job?.appStarted&&item.officialAction);
+}
+function manageAfterStart(item,job){
+ return item.type===6||!!job?.officialHandoff;
+}
+function officialHomeworkButton(item,job){
+ if(item.canOpen===false||homeworkNotOpen(item))return '';
+ const busy=homeworkProgressStates.has(job?.status)||job?.status==='waiting'||job?.reviewPending;
+ return '<button class="secondary" type="button" data-homework-official="'+esc(item.id)+'"'+
+  (busy?' disabled title="处理结束或停止后可打开官方页面"':'')+'>官方页面</button>';
+}
 function homeworkListActions(item,job){
- const resume=canTakeOver(item,job)?'<button class="primary" type="button" data-homework-adopt="'+esc(item.id)+'">接管答题</button>':'';
- return resume+homeworkDetailsButton(item);
+ const resume=canTakeOver(item,job)?'<button class="primary" type="button" data-homework-adopt="'+esc(item.id)+'">'+(manageAfterStart(item,job)?'托管答题':'接管答题')+'</button>':'';
+ return resume+officialHomeworkButton(item,job)+homeworkDetailsButton(item);
 }
 function homeworkStage(job){
  if(job?.reviewPending)return {status:'preparing',message:'正在从雨课堂读取题目',...job.reviewProgress};
@@ -1827,6 +1899,8 @@ function homeworkCardState(item,job){
  if(item.completed||item.status==='submitted'||job?.status==='submitted')return ['success','成功'];
  if(homeworkEnded(item,job))return ['not-started','已截止'];
  if(job?.submissionIssue==='uncertain')return ['answering','作答中'];
+ const gate=officialExerciseAction(item,job);
+ if(gate)return ['error','失败'];
  if(job?.status==='error'||job?.reviewError||job?.status==='platform'&&(job.submissionIssue||job.startUnconfirmed))return ['error','失败'];
  if(job?.status==='saved'&&job.savedVerified&&job.submissionIssue!=='deadline'||homeworkReferenceReady(item,job))return ['success','成功'];
  if(item.status==='in-progress'||job?.appStarted||['waiting','external','active'].includes(job?.status))return ['answering','作答中'];
@@ -1880,6 +1954,8 @@ function homeworkWaitingMarkup(item,job){
  return '等待提交中 <span data-homework-countdown="'+job.submitAt+'">'+homeworkCountdown(job.submitAt)+'</span>';
 }
 function homeworkStageMarkup(item,job){
+ const gate=officialExerciseAction(item,job);
+ if(gate)return '<span class="homework-current-stage">'+(gate==='start'?(job?.startUnconfirmed?'请到官方页面核对是否已开始':'请在官方页面手动开始，再返回托管答题'):'请在官方页面继续作答')+'</span>';
  if(job?.status==='waiting'&&!item.completed&&item.status!=='submitted')return '<span class="homework-current-stage">'+homeworkWaitingMarkup(item,job)+'</span>';
  if(job?.status==='error'&&!item.completed&&item.status!=='submitted'&&!homeworkEnded(item,job)){
   const due=job.retryAt||job.modelRetryAt;
@@ -1921,6 +1997,18 @@ function pendingHomeworkMarkup(item,job){
  return '<article class="homework-item" data-homework-id="'+esc(item.id)+'"><div class="homework-item-copy">'+homeworkCardTitle(item,job)+homeworkCardMeta(item,job)+
   '</div><div class="homework-run-line">'+count+homeworkStageMarkup(item,job)+'</div><div class="homework-actions">'+homeworkListActions(item,job)+'</div></article>';
 }
+function homeworkScanWarning(scan){
+ if(!scan)return '';
+ if(scan.readFailed)return scan.readFailed;
+ const stage={course:'课程信息',sku:'作业入口',todo:'待办列表',format:'作业列表格式',exam:'课堂试卷',chapter:'课程目录',schedule:'作答进度'};
+ const cause={access:'暂时无法访问',limit:'请求受限，请稍后再试',timeout:'读取超时',network:'连接失败',server:'服务暂不可用'};
+ if(scan.issues?.length){
+  const first=scan.issues[0],name=first.courseName||'未命名课程';
+  const prefix='《'+name+'》'+(scan.issues.length>1?'等 '+scan.issues.length+' 门课程的':'');
+  return prefix+(stage[first.stage]||'作业')+(first.stage==='format'?'异常':cause[first.cause]||'暂时无法读取');
+ }
+ return scan.failedCourses?scan.failedCourses+' 门课程暂时无法读取':scan.detailFailures?'部分作业详情暂时无法读取':'';
+}
 function renderHomework({animate=false}={}){
  const historical=homeworkMode==='history',scan=historical?homeworkHistoryScan:homeworkScan,list=[...(historical?homeworkHistory:homeworkCache)],box=$('#homework-list');
  box.dataset.view=homeworkMode;
@@ -1955,28 +2043,53 @@ function renderHomework({animate=false}={}){
  }
  $('#homework-view-title').textContent=historical?'历史作业':'未完成作业';$('#homework-sort').value=settings.homeworkSort||'latest';
  $$('[data-homework-view]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.homeworkView===homeworkMode)));
- $('#homework-count').textContent=state.profile?list.length:'';
+ const warning=homeworkScanWarning(scan);
+ $('#homework-count').textContent=state.profile?(warning&&!list.length?'—':list.length):'';
  if(!state.profile){box.innerHTML='<div class="empty"><p>未登录</p><button class="primary" data-homework-login>登录雨课堂</button></div>';box.querySelector('button').onclick=showLogin;window.syncSelects?.();return;}
- const warning=scan?.failedCourses?scan.failedCourses+' 门课程加载失败':scan?.detailFailures?'部分作业详情加载失败':'';
- const focused=box.contains(document.activeElement)?document.activeElement.dataset.homeworkPlan:null;
- box.innerHTML=(warning?'<div class="homework-scan-warning">'+esc(warning)+'</div>':'')+(visible.length?visible.map(item=>{
+ const issue=warning?'<div class="homework-scan-warning" role="status"><span>'+esc(warning)+
+  '</span><button type="button" class="secondary" data-homework-reload>重新加载</button></div>':'';
+ const focused=box.contains(document.activeElement)?document.activeElement.dataset:null;
+ box.innerHTML=visible.length?issue+visible.map(item=>{
   const job=jobsById.get(item.id);
   if(!historical)return pendingHomeworkMarkup(item,job);
   const total=homeworkQuestionCount(item,job),score=Number.isFinite(item.score);
   return '<article class="homework-item" data-homework-id="'+esc(item.id)+'"><div class="homework-item-copy">'+homeworkCardTitle(item,job)+homeworkCardMeta(item,job)+'</div><div class="homework-result">'+
    (score?'<strong>'+esc(item.score)+(Number.isFinite(item.totalScore)&&item.totalScore>0?'<span> / '+esc(item.totalScore)+'</span>':'')+'</strong><span>得分</span>':'')+
    (total===undefined?'':'<span>'+total+' 题</span>')+(Number.isFinite(item.unanswered)?'<span>未作答 '+esc(item.unanswered)+' 题</span>':'')+
-   (item.detailsUnavailable?'<span>详情暂不可用</span>':'')+'</div>'+homeworkStageMarkup(item,job)+'<div class="homework-actions">'+homeworkDetailsButton(item)+'</div></article>';
- }).join(''):'<div class="empty">'+(scan?historical?'暂无历史作业':'暂无未完成作业':loadingMarkup())+'</div>');
+   (item.detailsUnavailable?'<span>详情暂不可用</span>':'')+'</div>'+homeworkStageMarkup(item,job)+'<div class="homework-actions">'+officialHomeworkButton(item,job)+homeworkDetailsButton(item)+'</div></article>';
+ }).join(''):'<div class="empty">'+(warning?issue:scan?historical?'暂无历史作业':'暂无未完成作业':loadingMarkup())+'</div>';
+ if(warning){
+  const retry=box.querySelector('[data-homework-reload]');
+  retry.onclick=async()=>{
+   if(retry.disabled)return;
+   retry.disabled=true;retry.textContent='正在加载…';
+   try{await loadHomework({force:true});}
+   finally{retry.disabled=false;retry.textContent='重新加载';}
+  };
+ }
+ box.querySelectorAll('[data-homework-official]').forEach(button=>{
+  button.onclick=async()=>{
+   const item=visible.find(entry=>entry.id===button.dataset.homeworkOfficial);
+   if(!item||button.disabled||homeworkOpening)return;
+   button.disabled=true;button.classList.add('is-loading');
+   try{await openHomework(item,{historical,fromList:true});}
+   catch(error){toast(error.message,'official');}
+   finally{button.disabled=false;button.classList.remove('is-loading');}
+  };
+  if(button.dataset.homeworkOfficial===focused?.homeworkOfficial)button.focus({preventScroll:true});
+ });
  box.querySelectorAll('[data-homework-adopt]').forEach(button=>{
   button.onclick=()=>{
    const item=visible.find(entry=>entry.id===button.dataset.homeworkAdopt);
-   if(item&&!historical&&canTakeOver(item,homeworkJobFor(item)))showHomeworkDetails(item,{takeover:true});
+   if(!item||historical||!canTakeOver(item,homeworkJobFor(item)))return;
+   if(manageAfterStart(item,homeworkJobFor(item))&&!homeworkJobFor(item)?.hasAnswers&&!connectionData.connections?.length){toast('请先配置 API 连接');return;}
+   showHomeworkDetails(item,{takeover:true});
   };
+  if(button.dataset.homeworkAdopt===focused?.homeworkAdopt)button.focus({preventScroll:true});
  });
  box.querySelectorAll('[data-homework-plan]').forEach(button=>{
   button.onclick=()=>{const item=visible.find(entry=>entry.id===button.dataset.homeworkPlan);if(item)showHomeworkDetails(item,{historical});};
-  if(button.dataset.homeworkPlan===focused)button.focus({preventScroll:true});
+  if(button.dataset.homeworkPlan===focused?.homeworkPlan)button.focus({preventScroll:true});
  });
  if(animate&&list.length&&!reducedMotion()){
   box.getAnimations().forEach(animation=>animation.cancel());
@@ -1999,9 +2112,10 @@ async function loadHomeworkHistory(force,quiet){
   homeworkHistoryScan=result;
   if(viewingHomeworkHistory())renderHomework();
  }catch(error){
-  if(historyRequest===request&&state.profile?.id===owner&&viewingHomeworkHistory()){
-   if(!homeworkHistoryScan)$('#homework-list').innerHTML='<div class="empty">'+esc(error.message)+'</div>';
-   else if(!quiet)toast(error.message);
+  if(historyRequest===request&&state.profile?.id===owner){
+   globalThis.pojingDesktop?.reportError?.('homework-history',true);
+   homeworkHistoryScan={readFailed:error.code===429?'请求受限，请稍后再试':'历史作业加载失败，请重试'};
+   if(viewingHomeworkHistory()){renderHomework();if(!quiet)toast(error.message);}
   }
  }finally{
   if(historyRequest===request){
@@ -2024,12 +2138,18 @@ async function loadHomework({force=false,quiet=false,pendingOnly=false}={}){
  try{
   const result=await api('/homework'+(force?'?refresh=1':''));
   if(owner!==state.profile?.id)return;
+  // A list result has no information about a restricted paper. Only a
+  // fresh preview of this same assignment can release that restriction.
+  const restrictions=new Map(homeworkCache.filter(item=>item.officialAction).map(item=>[item.id,item.officialAction]));
   homeworkCache=result.items;
+  for(const item of homeworkCache)if(restrictions.has(item.id))item.officialAction=restrictions.get(item.id);
   if($('#homework-plan-dialog').open&&!planHistorical&&planItem){
    // Preserve the object held by an in-flight preview while applying new dates and titles.
    const index=homeworkCache.findIndex(entry=>entry.id===planItem.id);
    if(index>=0){
     homeworkCache[index]=Object.assign(planItem,homeworkCache[index]);
+     if(!planItem.completed&&!planItem.expired&&planItem.status!=='submitted'&&
+        ['in-progress','submitted'].includes(homeworkPreview?.status))planItem.status=homeworkPreview.status;
     showHomeworkJob();
    }
   }
@@ -2038,9 +2158,10 @@ async function loadHomework({force=false,quiet=false,pendingOnly=false}={}){
   if(!viewingHomeworkHistory())renderHomework();
   loadHomeworkJobs().catch(()=>{});
  }catch(error){
-  if(owner===state.profile?.id&&!viewingHomeworkHistory()){
-   if(!homeworkScan)$('#homework-list').innerHTML='<div class="empty">'+esc(error.message)+'</div>';
-   else if(!quiet)toast(error.message);
+  if(owner===state.profile?.id){
+   globalThis.pojingDesktop?.reportError?.('homework-list',true);
+   homeworkScan={readFailed:error.code===429?'请求受限，请稍后再试':'作业列表加载失败，请重试'};
+   if(!viewingHomeworkHistory()){renderHomework();if(!quiet)toast(error.message);}
   }
  }finally{
   homeworkLoading=false;
@@ -2049,32 +2170,53 @@ async function loadHomework({force=false,quiet=false,pendingOnly=false}={}){
   else if(state.profile&&state.profile.id!==owner&&!$('#homework-page').classList.contains('hidden'))loadHomework({quiet:true});
  }
 }
-async function openHomework(item,{historical=false}={}){
+async function openHomework(item,{historical=false,fromList=false}={}){
  if(!$('#official-page').classList.contains('hidden')&&officialHomework?.item.id===item.id){
   await dismissAnimated('#homework-plan-dialog');return;
  }
+ if(!window.pojingDesktop?.openCourse)throw Error('请从桌面版打开官方页面');
+ const owner=state.profile?.id,job=homeworkJobFor(item),revision=planRevision;
+ if(!owner||item.canOpen===false||homeworkNotOpen(item))throw Error('当前作业暂不可查看');
+ if(homeworkProgressStates.has(job?.status)||job?.reviewPending||job?.status==='waiting')throw Error('请先等待处理结束或停止处理');
+ if(fromList&&$('#homework-plan-dialog').open)return;
+ const preview=!fromList&&planItem===item?homeworkPreview:null;
+ const manual=!historical&&!item.completed&&!homeworkEnded(item,job)&&![item.status,preview?.status,job?.status].includes('submitted')&&
+  !job?.appStarted&&(!job?.startUnconfirmed||!!job.officialAction)&&job?.submissionIssue!=='uncertain';
  homeworkOpening?.controller.abort();
  const controller=new AbortController(),request={id:item.id,controller};
+ const valid=()=>homeworkOpening===request&&owner===state.profile?.id&&revision===planRevision&&
+  !$('#homework-page').classList.contains('hidden')&&historical===(homeworkMode==='history');
  homeworkOpening=request;
  showHomeworkJob();
  try{
-  const owner=state.profile?.id;
   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(50000)]);
-  const job=homeworkJobFor(item);
-  const manual=!historical&&!item.completed&&![item.status,homeworkPreview?.status,job?.status].includes('submitted')&&!job?.appStarted&&!job?.startUnconfirmed&&job?.submissionIssue!=='uncertain';
   const target=manual?await api('/homework/manual',{id:item.id,owner},{signal}):
    await api('/homework/target?id='+encodeURIComponent(item.id)+(historical?'&history=1':''),undefined,{signal});
-  if(homeworkOpening!==request||owner!==state.profile?.id||$('#homework-page').classList.contains('hidden'))return;
-  const closed=await dismissAnimated('#homework-plan-dialog');
-  if(!closed||homeworkOpening!==request||owner!==state.profile?.id)return;
-  officialHomework={item,historical};
-  renderOfficialAI();
+  if(!valid())return;
+  if(!fromList){
+   if(planItem!==item||!await dismissAnimated('#homework-plan-dialog')||!valid())return;
+   homeworkPreviewRequest?.abort();homeworkPreviewRequest=null;planRevision++;
+  }
+  officialHomework={item,historical,owner,fromList,manual,scrollTop:$('main').scrollTop,
+   needsStart:manual&&officialExerciseAction(item,job)==='start'};
   await openOfficial(item.courseId,false,target.activity);
  }catch(error){
-  if(homeworkOpening!==request||controller.signal.aborted)return;
-  throw error.name==='TimeoutError'?Error('定位试卷超时，可重新打开'):error;
+  if(homeworkOpening!==request||controller.signal.aborted||state.profile?.id!==owner)return;
+  throw error.name==='TimeoutError'?Error('定位作业超时，请重试'):error;
  }finally{
   if(homeworkOpening===request){homeworkOpening=null;showHomeworkJob();}
+ }
+}
+function restoreOfficialHomework(visit){
+ if(visit.owner!==state.profile?.id)return;
+ const items=visit.historical?homeworkHistory:homeworkCache;
+ const item=items.find(entry=>entry.id===visit.item.id)||visit.item;
+ $('main').scrollTop=visit.scrollTop;
+ if(!visit.fromList||visit.manual){
+  // A visit is not a receipt. Only refresh the paper; adoption needs a separate click.
+  showHomeworkDetails(item,{historical:visit.historical,refresh:true});
+ }else{
+  $$('#homework-list [data-homework-official]').find(button=>button.dataset.homeworkOfficial===item.id)?.focus({preventScroll:true});
  }
 }
 $$('[data-homework-view]').forEach(button=>button.onclick=async()=>{if(homeworkMode===button.dataset.homeworkView)return;homeworkMode=button.dataset.homeworkView;acknowledgeHomeworkView();setRefreshBusy($('#homework-refresh'),homeworkMode==='history'?!!historyRequest:!!homeworkLoading);renderHomework({animate:true});await loadHomework({quiet:true});});
@@ -2125,7 +2267,7 @@ function homeworkPreviewHtml(value){
   ALLOWED_ATTR:['src','alt','title','colspan','rowspan'],ALLOW_DATA_ATTR:false,ALLOW_ARIA_ATTR:false
  });
 }
-async function loadHomeworkPreview(item,revision){
+async function loadHomeworkPreview(item,revision,{refresh=false}={}){
  if(homeworkNotOpen(item)||!state.profile){showHomeworkJob();return;}
  const afterStart=!!homeworkJobFor(item)?.appStarted;
  const owner=state.profile.id,controller=new AbortController();
@@ -2134,22 +2276,45 @@ async function loadHomeworkPreview(item,revision){
  showHomeworkJob();
  try{
   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(50000)]);
-  const preview=await api('/homework/preview?id='+encodeURIComponent(item.id)+(planHistorical?'&history=1':''),undefined,{signal});
-  if(revision===planRevision&&owner===state.profile?.id&&item===planItem){
+  const preview=await api('/homework/preview?id='+encodeURIComponent(item.id)+(planHistorical?'&history=1':'')+(refresh?'&refresh=1':''),undefined,{signal});
+  if(!controller.signal.aborted&&revision===planRevision&&owner===state.profile?.id&&item===planItem){
    homeworkPreview={...preview,afterStart};
+   globalThis.pojingDesktop?.reportError?.('homework-read',false,item.id);
    if(Number.isInteger(preview.questionCount)&&preview.questionCount>0)item.questionCount=preview.questionCount;
+   if(!planHistorical){
+    if(preview.officialAction)item.officialAction=preview.officialAction;
+    else delete item.officialAction;
+    // The cover may resolve a failed start before the next list refresh.
+    const currentJob=homeworkJobFor(item);
+    const oldGate=currentJob?.officialAction;
+    if(currentJob?.status==='external'&&currentJob.officialHandoff&&preview.officialAction==='start'){
+     delete item.officialAction;
+     item.status='in-progress';
+     homeworkPreview={status:'in-progress',questions:[],afterStart:false};
+    }
+    if(oldGate&&oldGate!==preview.officialAction){
+     await loadHomeworkJobs({local:true}).catch(()=>{});
+     if(controller.signal.aborted||revision!==planRevision||owner!==state.profile?.id||item!==planItem)return;
+    }
+    if(!oldGate&&!currentJob?.officialHandoff){
+     globalThis.pojingDesktop?.reportError?.('homework-start',preview.officialAction==='start',item.id);
+     globalThis.pojingDesktop?.reportError?.('homework-restricted',preview.officialAction==='only',item.id);
+    }
+   }
    if(!planHistorical&&['in-progress','submitted'].includes(preview.status))item.status=preview.status;
    renderHomework();
   }
  }catch(error){
   if(!controller.signal.aborted&&revision===planRevision&&owner===state.profile?.id&&item===planItem){
+   globalThis.pojingDesktop?.reportError?.('homework-read',true,item.id);
    homeworkPreview={failed:true,message:error.name==='TimeoutError'?'题目预览加载超时':error.message};
   }
  }finally{
   if(homeworkPreviewRequest===controller){homeworkPreviewRequest=null;if(revision===planRevision)showHomeworkJob();}
  }
 }
-function showHomeworkDetails(item,{historical=false,takeover=false}={}){
+function showHomeworkDetails(item,{historical=false,takeover=false,refresh=false}={}){
+ if(homeworkOpening){homeworkOpening.controller.abort();homeworkOpening=null;}
  homeworkPreviewRequest?.abort();homeworkPreviewRequest=null;
  homeworkPreview=null;confirmPaper=confirmStart=null;
  paperView.open(state.profile?.id+':'+item.id);
@@ -2160,7 +2325,7 @@ function showHomeworkDetails(item,{historical=false,takeover=false}={}){
  showPaperDialog();
  $('#homework-plan-scroll').scrollTop=0;
  if(takeover){showHomeworkJob();runPaperAction('adopt');}
- else loadHomeworkPreview(item,planRevision);
+ else loadHomeworkPreview(item,planRevision,{refresh});
 }
 async function requestHomeworkExplanation(){
  if(!planItem||planBusy||homeworkJobFor(planItem)?.reviewPending)return;
@@ -2169,7 +2334,12 @@ async function requestHomeworkExplanation(){
  planBusy=true;planRequestAt=Date.now();planRequestError='';showHomeworkJob();
  pendingPlanRequests++;
  try{await api('/homework/explanation',{id:item.id,owner,historical:planHistorical},{signal:AbortSignal.timeout(50000)});await loadHomeworkJobs();}
- catch(error){if(planRevision===revision)planRequestError=error.name==='TimeoutError'?'定位作业超时，可重试解析':error.message;}
+ catch(error){
+  if(planRevision===revision&&owner===state.profile?.id){
+   planRequestError=error.name==='TimeoutError'?'定位作业超时，可重试解析':error.message;
+   globalThis.pojingDesktop?.reportError?.('homework-review','once',item.id);
+  }
+ }
  finally{pendingPlanRequests--;if(planRevision===revision){planBusy=false;planRequestAt=0;showHomeworkJob();}}
 }
 
@@ -2177,6 +2347,7 @@ function homeworkPrimaryAction(item,job,{historical=false,previewStatus,preview}
  if(historical||homeworkEnded(item,job)||item.completed||item.canOpen===false||homeworkNotOpen(item)||
    [item.status,job?.status,previewStatus].includes('submitted')||job?.reviewPending||job?.submissionIssue==='uncertain'||
    canTakeOver(item,job,previewStatus)||homeworkProgressStates.has(job?.status))return null;
+ if(officialExerciseAction(item,job)||preview?.officialAction)return {route:'refresh',label:'刷新状态'};
  if(job?.startUnconfirmed)return job.canRetry?{route:'retry',label:'刷新状态'}:null;
  if(job?.status==='error'&&(job.modelRetryAt>Date.now()||job.failureStage==='prepare'&&job.canRetry===false))return null;
  if(job?.failureStage==='save'&&!homeworkSaveSynced(job,preview))return null;
@@ -2202,16 +2373,17 @@ function paperActions(item,job,preview){
  const finished=completed||planHistorical;
  const unavailable=finished||homeworkNotOpen(item)||item.canOpen===false||homeworkEnded(item,job)||
   job?.submissionIssue==='uncertain'||homeworkSubmitDue(job);
- const resume=!unavailable&&canTakeOver(item,job,preview?.status);
+ const gate=!unavailable&&(preview?.officialAction||officialExerciseAction(item,job));
+ const resume=!unavailable&&!gate&&canTakeOver(item,job,preview?.status);
  const busy=!!(planBusy||planCancelling||homeworkOpening||preview?.loading||
   homeworkProgressStates.has(job?.status)||job?.reviewPending);
  const direct=job?.interactive&&job.paperRevision&&['active','ready','error'].includes(job.status);
  const verified=job?.savedVerified&&job?.paperRevision&&['saved','waiting'].includes(job.status);
  const synced=!preview?.failed&&job?.paperRevision===preview?.paperRevision;
- const own=!unavailable&&!busy&&!resume&&synced&&!!preview?.questions?.length;
+ const own=!unavailable&&!busy&&!resume&&!gate&&synced&&!!preview?.questions?.length;
  const editable=!!(own&&item.type!==6&&direct&&!job?.savedVerified&&!confirmPaper);
- const submit=!!(own&&(item.type===6||direct&&job?.appStarted||verified));
- return {completed,finished,resume,busy,editable,submit,unavailable,
+ const submit=!!(own&&item.type!==6&&(direct&&job?.appStarted||verified));
+ return {completed,finished,resume,busy,editable,submit,unavailable,gate,
   manual:homeworkManualAction(item,job,options),
   primary:homeworkPrimaryAction(item,job,options)};
 }
@@ -2225,7 +2397,7 @@ function updatePaperHeader(item,job){
  }
 }
 function updatePaperButtons(item,job,preview,actions){
- const {finished,busy,resume,manual,primary,submit,unavailable}=actions;
+ const {finished,busy,resume,manual,primary,submit,unavailable,gate}=actions;
  const generate=$('#homework-plan-generate'),send=$('#homework-plan-submit'),cancel=$('#homework-plan-cancel');
  const adopt=$('#homework-plan-takeover'),official=$('#homework-plan-manual'),explain=$('#homework-plan-explanation');
  const placeholder=$('#homework-placeholder'),opening=homeworkOpening?.id===item.id;
@@ -2234,22 +2406,24 @@ function updatePaperButtons(item,job,preview,actions){
  const canStop=!finished&&(retryPending||cancellableHomeworkStates.has(job?.status)&&job?.status!=='active');
  const ended=homeworkEnded(item,job);
  const unsynced=job?.failureStage==='save'&&job.canRetry&&!homeworkSaveSynced(job,preview);
- const showOfficial=!!manual&&(finished||job?.startUnconfirmed||job?.submissionIssue==='uncertain'||preview?.failed||job?.submissionIssue==='session'||
-  job?.status==='error'&&!job?.canRetry&&!job?.interactive);
- const canBegin=!unavailable&&!resume&&!busy&&!job?.appStarted&&!job?.startUnconfirmed&&!!manual&&!preview?.questions?.length&&!preview?.failed;
+ const showOfficial=!!manual&&job?.status!=='waiting'&&!confirmStart;
+ const canBegin=!unavailable&&!gate&&!resume&&!busy&&!job?.appStarted&&!job?.startUnconfirmed&&!!manual&&!preview?.questions?.length&&!preview?.failed;
  placeholder.setAttribute('aria-disabled',String(!canBegin));
  placeholder.tabIndex=canBegin?0:-1;
  placeholder.title=canBegin?'开始手动答题':'';
  placeholder.textContent=preview?.loading?'正在读取题目…':finished?'暂无可查看的题目':ended?'已截止':
+  gate==='only'?'请在官方页面继续作答':gate==='start'?'未开始作答':
   resume||job?.appStarted?'暂不可预览':job?.startUnconfirmed?'未确认是否开卷':
   confirmStart?.action==='begin'?'开始手动答题':'未开始作答';
  adopt.hidden=!resume||confirming;adopt.disabled=busy;
- generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary;
+ adopt.textContent=manageAfterStart(item,job)?'托管答题':'接管答题';
+ adopt.title=item.type===6?'读取已作答内容并生成参考答案，提交仍需在官方页面完成':job?.officialHandoff?'读取已有作答并生成答案，交卷需另行确认':'';
+ generate.hidden=finished||confirming||!!job?.startUnconfirmed&&!primary||manageAfterStart(item,job)&&resume;
  generate.disabled=busy||!primary||unavailable||resume;
  generate.textContent=confirmStart?.action==='generate'?'开始并生成':job?.status==='error'&&job.canRetry&&job.modelRetryAt>Date.now()?'等待重试':primary?.label||(unsynced?'重试保存':'生成答案');
- generate.title=unsynced?'请重新打开作业详情，核对当前试卷':generate.disabled?'':job?.startUnconfirmed?'只查询作答状态':
+ generate.title=unsynced?'请重新打开作业详情，核对当前试卷':generate.disabled?'':gate||job?.startUnconfirmed?'只查询作答状态':
   job?.failureStage==='save'?'重新保存当前试卷的答案':!job?.appStarted?'开始作答并生成答案':'仅补全未作答的题目';
- send.hidden=finished||!!job?.startUnconfirmed;send.disabled=!submit;
+ send.hidden=finished||item.type===6||!!gate||!!job?.startUnconfirmed;send.disabled=!submit;
  send.textContent=confirming?'确认提交':'提交试卷';
  $('#homework-plan-back').hidden=!confirming&&!confirmStart;
  cancel.hidden=!canStop;
@@ -2257,7 +2431,11 @@ function updatePaperButtons(item,job,preview,actions){
  cancel.disabled=planCancelling||retryPending&&planBusy||job?.status==='waiting'&&(planBusy||ended||homeworkSubmitDue(job));
  official.hidden=!showOfficial||confirming;official.disabled=busy;
  official.classList.toggle('is-loading',opening);
- official.textContent=opening?'正在打开…':manual||'查看原作业';
+ const highlight=!!gate||item.type===6&&!finished&&job?.status==='ready'&&!!job?.hasAnswers;
+ official.classList.toggle('primary',highlight);
+ official.classList.toggle('secondary',!highlight);
+ official.textContent=opening?'正在打开…':gate?'官方页面':finished||job?.startUnconfirmed||job?.submissionIssue==='uncertain'?manual:'官方页面';
+ official.title=manual||'';
  explain.hidden=!finished||item.locked||!!job?.hasAnswers||item.type!==6;
  explain.disabled=busy;
  explain.textContent=job?.reviewError||planRequestError?'重试解析':'生成解析';
@@ -2277,6 +2455,10 @@ function updatePaperMessage(item,job,preview,actions){
  else if(job?.failureStage==='save'&&job.canRetry&&!homeworkSaveSynced(job,preview))
   markup=preview?.loading?'正在同步试卷…':'试卷尚未同步，请重新打开作业详情后再保存';
  else if(preview?.failed)markup=esc(preview.message);
+ else if(actions.gate)markup=esc(preview?.message||job?.message);
+ else if(actions.resume&&job?.officialHandoff&&item.type!==6)markup='已在官方页面开始。点击「托管答题」生成答案，提交试卷需另行确认。';
+ else if(actions.resume&&item.type===6)markup='已在官方页面开始。点击「托管答题」可生成参考答案，提交需在官方页面完成。';
+ else if(item.type===6&&!actions.finished&&job?.status==='ready'&&job.hasAnswers)markup='参考答案已生成，请在官方页面填写并提交。';
  else if(job?.startUnconfirmed)markup=preview?.questions?.length?'开卷待核对':'';
  else if(job?.status==='error'||job?.submissionIssue||job?.status==='cancelled'&&job.savedVerified)markup=homeworkStageMarkup(item,job);
  else if(actions.completed&&!preview?.questions?.length&&Number.isFinite(item.score))markup='得分 '+esc(item.score);
@@ -2322,7 +2504,7 @@ function showHomeworkJob(){
   if(revision===planRevision&&planItem?.id===item.id)showHomeworkJob();
  }).catch(error=>{
   if(homeworkAnswers.get(key)===loading)homeworkAnswers.delete(key);
-  if(revision===planRevision&&owner===state.profile?.id)toast(error.message);
+  if(revision===planRevision&&owner===state.profile?.id)toast(error.message,'homework-read');
  });
 }
 const homeworkPolicyNotices=new Set();
@@ -2341,7 +2523,14 @@ async function loadHomeworkJobs({local=false}={}){
  if($('#homework-plan-dialog').open){
   showHomeworkJob();
   const job=planItem&&homeworkJobFor(planItem);
-  if(planItem&&!homeworkPreviewRequest&&!homeworkPreview?.failed&&job?.appStarted&&
+  if(planItem&&job?.status==='external'&&job.officialHandoff&&homeworkPreview?.officialAction==='start'){
+   // An earlier cover can still be in flight when the start receipt arrives.
+   homeworkPreviewRequest?.abort();
+   delete planItem.officialAction;
+   planItem.status='in-progress';
+   homeworkPreview=null;
+   loadHomeworkPreview(planItem,planRevision,{refresh:true});
+  }else if(planItem&&!homeworkPreviewRequest&&!homeworkPreview?.failed&&job?.appStarted&&
     (job.paperRevision&&job.paperRevision!==homeworkPreview?.paperRevision||
      job.status==='submitted'&&homeworkPreview?.status!=='submitted'&&homeworkPreview?.status!=='pending'||
      !homeworkPreview?.afterStart&&!homeworkPreview?.questions?.length&&['answering','saving','waiting','saved','ready','error'].includes(job.status))){
@@ -2374,6 +2563,7 @@ async function visitOfficialHomework(){
  try{await openHomework(item,{historical:planHistorical});}
  catch(error){
   if(revision!==planRevision)return;
+  globalThis.pojingDesktop?.reportError?.('official','once');
   if(!$('#homework-plan-dialog').open){toast(error.message);return;}
   planRequestError=error.message;showHomeworkJob();
  }
@@ -2390,21 +2580,25 @@ function offerOverwrite(item,job){
  if(!(job?.adoptedAnswerCount>0)||job.overwriteAnswers||!job.paperRevision||job.savedVerified||
     job.status==='submitted'||!$('#homework-plan-dialog').open||$('#homework-plan-dialog').classList.contains('closing'))return;
  overwritePrompt={id:item.id,owner:state.profile?.id,view:planRevision,revision:job.paperRevision};
- $('#homework-overwrite-message').textContent='已作答 '+job.adoptedAnswerCount+' 题。保留后只补全未答题。允许覆盖后可修改或重新生成，确认交卷时才会保存。';
+ $('#homework-overwrite-message').textContent='已作答 '+job.adoptedAnswerCount+' 题。'+(item.type===6?
+  '保留后只补全未答题。允许覆盖仅更改破镜中的答案，不会改动官方页面的作答。':
+  '保留后只补全未答题。允许覆盖后可修改或重新生成，确认交卷时才会保存。');
  showAnimated('#homework-overwrite-dialog');
 }
-async function finishOverwrite(allow=false){
+async function finishOverwrite(allow=false,keep=false){
  const prompt=overwritePrompt;
  if(!prompt)return;
  overwritePrompt=null;
  const closed=await dismissAnimated('#homework-overwrite-dialog');
- if(!closed||!allow||prompt.view!==planRevision||prompt.id!==planItem?.id||state.profile?.id!==prompt.owner||
+ if(!closed||!allow&&!keep||prompt.view!==planRevision||prompt.id!==planItem?.id||state.profile?.id!==prompt.owner||
     !$('#homework-plan-dialog').open)return;
  if(prompt.revision!==homeworkJobFor(planItem)?.paperRevision){toast('试卷有更新，已保留原答案');return;}
- await runPaperAction('adopt',undefined,{overwrite:true,revision:prompt.revision});
+ if(allow)await runPaperAction('adopt',undefined,{overwrite:true,revision:prompt.revision});
+ else if(manageAfterStart(planItem,homeworkJobFor(planItem)))await runPaperAction('generate',undefined,{revision:prompt.revision});
 }
 $('#homework-overwrite-allow').onclick=()=>finishOverwrite(true);
-$('#homework-overwrite-keep').onclick=$('#homework-overwrite-close').onclick=()=>finishOverwrite();
+$('#homework-overwrite-keep').onclick=()=>finishOverwrite(false,true);
+$('#homework-overwrite-close').onclick=()=>finishOverwrite();
 $('#homework-overwrite-dialog').addEventListener('cancel',event=>{event.preventDefault();finishOverwrite();});
 window.pojingMotion.attachOutsideDismiss($('#homework-overwrite-dialog'),()=>finishOverwrite());
 $('#homework-plan-dialog').addEventListener('close',()=>{if(!$('#homework-plan-dialog').open)finishOverwrite();});
@@ -2416,6 +2610,7 @@ async function runPaperAction(action,entries,options={}){
  if(!item||planBusy||planCancelling||homeworkOpening||planHistorical)return;
  const job=homeworkJobFor(item);
  const retrySave=action==='retry'&&job?.failureStage==='save'&&!job.startUnconfirmed;
+ if(officialExerciseAction(item,job)&&!options.overwrite)return;
  if(homeworkEnded(item,job)||homeworkSubmitDue(job)||item.completed||item.canOpen===false||homeworkNotOpen(item)||
     [item.status,job?.status,homeworkPreview?.status].includes('submitted')||job?.submissionIssue==='uncertain'||
     retrySave&&!homeworkSaveSynced(job,homeworkPreview)){showHomeworkJob();return;}
@@ -2426,7 +2621,7 @@ async function runPaperAction(action,entries,options={}){
  }else if(action==='adopt'&&!canTakeOver(item,job,currentHomeworkActions().previewStatus))return;
  let acquired;
  if(!owner)return;
- if(action==='generate'&&!job?.hasAnswers&&!connectionData.connections?.length){toast('请先配置 API 连接');return;}
+ if((action==='generate'||action==='adopt'&&manageAfterStart(item,job))&&!job?.hasAnswers&&!connectionData.connections?.length){toast('请先配置 API 连接');return;}
  if([5,9].includes(item.type)&&!job?.appStarted&&['begin','generate'].includes(action)){
   if(confirmStart?.action!==action){
    confirmStart={action,at:performance.now()};
@@ -2443,7 +2638,8 @@ async function runPaperAction(action,entries,options={}){
  pendingPlanRequests++;
  try{
   const input={id:item.id,owner};
-   if(retrySave)input.revision=job.paperRevision;
+  if(retrySave)input.revision=job.paperRevision;
+  if(action==='generate'&&options.revision)input.revision=options.revision;
   if(unlock)Object.assign(input,{overwrite:true,revision:options.revision});
   if(action==='submit')Object.assign(input,{entries,confirmed:true,revision:job?.paperRevision});
   const result=await api('/homework/'+action,input);
@@ -2462,18 +2658,33 @@ async function runPaperAction(action,entries,options={}){
  }catch(error){
   if(revision===planRevision)planRequestError=error.message;
   if(owner===state.profile?.id)await loadHomeworkJobs({local:true}).catch(()=>{});
+  if(owner===state.profile?.id&&error.name!=='AbortError'){
+   const code=action==='submit'?'homework-submit':retrySave?'homework-save':action==='generate'?'homework-generate':'homework-read';
+   globalThis.pojingDesktop?.reportError?.(code,'once',item.id);
+  }
+  if(action==='adopt'&&revision===planRevision&&owner===state.profile?.id&&!homeworkPreviewRequest)
+   await loadHomeworkPreview(item,revision,{refresh:true});
+  acquired=null;
  }finally{
   pendingPlanRequests--;
   if(revision===planRevision){
    planBusy=planGenerating=false;planRequestAt=0;showHomeworkJob();
-   if(action==='adopt'&&!unlock&&acquired&&acquired.paperRevision===homeworkJobFor(item)?.paperRevision)offerOverwrite(item,acquired);
   }
+ }
+ if(action==='adopt'&&acquired?.interactive&&acquired.paperRevision&&revision===planRevision&&
+    owner===state.profile?.id&&$('#homework-plan-dialog').open&&acquired.paperRevision===homeworkJobFor(item)?.paperRevision){
+  if(!unlock&&acquired.adoptedAnswerCount>0&&!acquired.overwriteAnswers)offerOverwrite(item,acquired);
+  else if(manageAfterStart(item,acquired))await runPaperAction('generate',undefined,{revision:acquired.paperRevision});
  }
 }
 $('#homework-plan-takeover').onclick=()=>runPaperAction('adopt');
 $('#homework-plan-generate').onclick=()=>{
  if(!planItem||confirmPaper||$('#homework-plan-generate').disabled)return;
  const action=homeworkPrimaryAction(planItem,homeworkJobFor(planItem),currentHomeworkActions());
+ if(action?.route==='refresh'){
+  planRequestError='';
+  return loadHomeworkPreview(planItem,planRevision,{refresh:true});
+ }
  if(action)return runPaperAction(action.route);
  showHomeworkJob();
 };
@@ -2482,10 +2693,6 @@ $('#homework-plan-submit').onclick=()=>{
  if(!item||planBusy||planCancelling||$('#homework-plan-submit').disabled)return;
  const job=homeworkJobFor(item);
  if(!paperActions(item,job,homeworkPreview).submit){showHomeworkJob();return;}
- if(item.type===6){
-  toast('此练习需在雨课堂填写并提交');
-  return visitOfficialHomework();
- }
  const missing=paperView.missing();
  if(missing.length){
   paperView.go(missing[0]);toast('还有 '+missing.length+' 题未作答');return;
@@ -2519,7 +2726,7 @@ $('#homework-plan-cancel').onclick=async()=>{
  planCancelling=true;planRequestError='';showHomeworkJob();
  pendingPlanRequests++;
  try{await api('/homework/cancel',{id:item.id,owner,...(retryPending?{retryAt:job.retryAt}:{})});await loadHomeworkJobs();}
- catch(error){if(revision===planRevision)planRequestError=error.message;}
+ catch(error){if(revision===planRevision){planRequestError=error.message;globalThis.pojingDesktop?.reportError?.('operation','once');}}
  finally{pendingPlanRequests--;if(revision===planRevision){planCancelling=false;showHomeworkJob();}}
 };
 let lastHomeworkJobsPoll=0,homeworkJobsPolling=false;
@@ -2553,7 +2760,7 @@ document.addEventListener('visibilitychange',()=>{
  refreshPendingHomework();
 });
 const pinIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3 6 0-1 6 4 4v2H6v-2l4-4-1-6Z"/><path d="M12 15v6"/></svg>';
-const coursePins=window.pojingCoursePins.createCoursePins({getOwner:()=>state.profile?.id,getCourses:()=>courseCache,setCourses:value=>{courseCache=value;},save:(id,pinned)=>api('/courses/pin',{id,pinned}),onChange:()=>renderCourseList(),onResult:result=>{lastCoursesRead=Date.now();toast(result.verified?(result.pinned?'课程已置顶':'已取消置顶'):'正在同步置顶');if(!result.verified)setTimeout(()=>loadAllCourses({quiet:true}),1000);},onError:error=>toast(error.message)});
+const coursePins=window.pojingCoursePins.createCoursePins({getOwner:()=>state.profile?.id,getCourses:()=>courseCache,setCourses:value=>{courseCache=value;},save:(id,pinned)=>api('/courses/pin',{id,pinned}),onChange:()=>renderCourseList(),onResult:result=>{lastCoursesRead=Date.now();toast(result.verified?(result.pinned?'课程已置顶':'已取消置顶'):'正在同步置顶');if(!result.verified)setTimeout(()=>loadAllCourses({quiet:true}),1000);},onError:error=>toast(error.message,'courses')});
 function syncPinButtons(){for(const button of $$('#all-courses [data-pin-id]')){button.disabled=false;button.setAttribute('aria-busy',String(coursePins.isPending(button.dataset.pinId)));}}
 function renderCourseList({animateNew=false}={}){
  renderCoursePolicies();const box=$('#all-courses');$('#course-count').textContent=state.profile&&courseStatus==='ready'?courseCache.length:'';
@@ -2590,11 +2797,13 @@ async function loadAllCourses({quiet=false}={}){
   if(courseRequest!==request||state.profile?.id!==owner)return;
   courseCache=coursePins.merge(result.courses,{revision:pinRevision});
   courseStatus='ready';
+  globalThis.pojingDesktop?.reportError?.('courses',false);
   lastCoursesRead=Date.now();
   courseRetries=0;
  }catch(error){
   if(courseRequest!==request||state.profile?.id!==owner)return;
   if(!courseCache.length)courseStatus='error';
+  if(error.code!==401)globalThis.pojingDesktop?.reportError?.('courses',true);
   if(error.code!==401){
    const delay=error.code===429?Math.max(1000,(error.retryAt||Date.now()+60000)-Date.now()):[2000,5000][courseRetries++];
    if(delay){
@@ -2719,10 +2928,12 @@ async function openOfficial(id,unfinished=false,activity=null){
  back.title=officialReturnTab==='homework-page'?'返回作业':'返回全部课程';
  back.setAttribute('aria-label',back.title);
  const request=++courseOpening;
- const stillOpen=()=>request===courseOpening&&!$('#official-page').classList.contains('hidden');
+ const visit=officialHomework;
+ const stillOpen=()=>request===courseOpening&&!$('#official-page').classList.contains('hidden')&&
+  (!visit||visit===officialHomework&&visit.owner===state.profile?.id);
  const course=courseCache.find(item=>item.id===id),surface=$('#official-surface');
  surface.textContent='';surface.setAttribute('aria-busy','true');
- $('#official-course-title').textContent=course?.name||'雨课堂课程';
+ $('#official-course-title').textContent=officialHomework?.item.title||course?.name||'雨课堂课程';
  tab('official-page');
  syncOfficialOverlays();
  const bounds=officialBounds();
@@ -2733,7 +2944,7 @@ async function openOfficial(id,unfinished=false,activity=null){
   await window.pojingDesktop.courseBounds(officialBounds());
   if(stillOpen()&&!document.querySelector('dialog:modal'))await window.pojingDesktop.showCourse();
  }catch(error){
-  if(stillOpen()){surface.textContent=error.message;throw error;}
+  if(stillOpen()){surface.textContent=error.message;error.desktopCode='official';throw error;}
  }finally{
   if(request===courseOpening)surface.setAttribute('aria-busy','false');
  }
@@ -2877,8 +3088,16 @@ function answersMarkup(a,completed){
 function renderOfficialAI(){
  const button=$('#official-homework-explanation');
  button.hidden=!officialHomework;
+ button.textContent=officialHomework?.manual?'返回并核对':'作业详情';
+ const tip=$('#official-homework-hint');
+ tip.hidden=!officialHomework?.needsStart;
+ if(!tip.hidden)tip.textContent='若未开始，请手动点击「开始答题」，再返回破镜托管答题。';
 }
-$('#official-homework-explanation').onclick=()=>{if(officialHomework)showHomeworkDetails(officialHomework.item,{historical:officialHomework.historical});};
+$('#official-homework-explanation').onclick=()=>{
+ if(!officialHomework)return;
+ if(officialHomework.manual)tab('homework-page');
+ else showHomeworkDetails(officialHomework.item,{historical:officialHomework.historical,refresh:true});
+};
 
 function createChatThread() {
  const thread = {
@@ -2932,6 +3151,7 @@ function saveChats(){
   if(!currentChatSession(session))return false;
   if(result?.saved!==true)throw Error('未收到保存确认');
   session.saved=revision;
+  globalThis.pojingDesktop?.reportError?.('chat-history',false);
   return true;
  });
  chatSaveQueue=task;
@@ -2939,7 +3159,10 @@ function saveChats(){
  const settled=()=>{if(session.pending?.task===task)session.pending=null;};
  task.then(settled,error=>{
   settled();
-  if(currentChatSession(session))toast('会话未保存：'+error.message);
+  if(currentChatSession(session)){
+   globalThis.pojingDesktop?.reportError?.('chat-history',true);
+   toast('会话未保存：'+error.message);
+  }
  });
  return task;
 }
@@ -2999,9 +3222,10 @@ async function resetChat(){
   })}));
   chatState.active=chatState.threads[0]?.id||null;
   chatState.loaded=true;
+  globalThis.pojingDesktop?.reportError?.('chat-history',false);
   showChatDraft(chatState.threads[0]);
  }catch(error){
-  if(currentChatSession(session)){chatState.loadError=true;toast(error.message);}
+  if(currentChatSession(session)){chatState.loadError=true;globalThis.pojingDesktop?.reportError?.('chat-history',true);toast(error.message);}
  }finally{
   if(currentChatSession(session)){chatState.loading=false;renderChat();}
  }
@@ -3258,7 +3482,7 @@ function showChatMenu(event,actions){
    if(chatMenu!==menu)return;
    await closeChatMenu();
    if(context!==chatMenuContext)return;
-   try{await action.run();}catch(error){toast(error.message);}
+   try{await action.run();}catch(error){toast(error.message,'operation');}
   };
   items.append(button);
  }
@@ -3323,7 +3547,7 @@ async function addChatAttachments(read){
   }else scheduleChatSave();
  };
  try{await read(append,active,destination);}
- catch(error){if(active())toast(error.message);}
+ catch(error){if(active())toast(error.message,'operation');}
  finally{
   if(chatAttaching===session){
    chatAttaching=null;
@@ -3410,7 +3634,12 @@ $('#chat-form').onsubmit=async e=>{e.preventDefault();if(chatState.busy||chatAtt
  try{if(!await saveChats())throw Error('对话未保存，请重试');const response=await fetch('/api/ai/chat-stream',{method:'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:JSON.stringify({owner,messages,latestRequest:text,webSearch:$('#chat-search').getAttribute('aria-pressed')==='true',connectionId:thread.connectionId}),signal:controller.signal});if(!response.ok){const error=await response.json();throw Error(error.error||'请求失败');}await window.pojingChatView.readStream(response,delta=>{if(!currentChatSession(session)){controller.abort();return;}if(delta)window.pojingChatProgress.output(reply);reply.content+=delta;scheduleChatSave();renderStream();},images=>{if(!currentChatSession(session))return;if(images.length)window.pojingChatProgress.output(reply);reply.images.push(...images);scheduleChatSave();renderStream();},event=>{if(!currentChatSession(session))return;window.pojingChatProgress.event(reply,event);scheduleChatSave();renderStream();});
  // Cache generated images locally so an expiring provider URL does not erase history.
  const urls=[...new Set([...reply.images,...window.pojingChatView.imageUrls(reply.content)])];for(const url of urls){if(controller.signal.aborted||!currentChatSession(session))break;try{const {data}=await api('/ai/chat-image',{url});if(!data)throw Error('图片还未加载');if(!currentChatSession(session))break;reply.images=reply.images.filter(u=>u!==url);if(!reply.images.includes(data))reply.images.push(data);reply.content=reply.content.replace(/!\[[^\]]*\]\(([^)]+)\)/g,(full,source)=>source===url?'':full);}catch{reply.imageWarning='图片链接可能过期';}}
- }catch(error){if(currentChatSession(session))reply.error=controller.signal.aborted?'已停止生成':error.message;}
+ }catch(error){
+  if(currentChatSession(session)){
+   reply.error=controller.signal.aborted?'已停止生成':error.message;
+   if(!controller.signal.aborted&&error.name!=='AbortError')globalThis.pojingDesktop?.reportError?.('chat','once');
+  }
+ }
  finally{
   cancelAnimationFrame(streamFrame);
   clearInterval(progressTimer);
@@ -3485,7 +3714,11 @@ window.pojingFlushChatDrafts=async()=>{
   return ready()&&currentChatSession(session)&&session.saved===session.revision;
  }catch{return false;}
 };
-window.pojingPrepareRestart=async()=>canPromptUpdate()&&await window.pojingFlushChatDrafts()&&canPromptUpdate();
+window.pojingPrepareRestart=async(unattended=false)=>{
+ const ready=()=>canPromptUpdate()&&(!unattended||(!hasUnsavedConnection()&&
+  !$('#homework-plan-dialog').open&&!$('#homework-overwrite-dialog').open&&!state.sessionRestore?.pending));
+ return ready()&&await window.pojingFlushChatDrafts()&&ready();
+};
 
 let connectionDelete=null;
 $('#ai-delete').onclick=()=>{
@@ -3510,10 +3743,23 @@ const notificationsButton=$('#notifications-toggle');
 let localNotices=[],pendingHomeworkDots=new Set(),homeworkNavUnread=false;
 const noticeUnreadWindow=24*60*60*1000;
 const notificationKey=()=> 'pojing-learning-notices:'+state.profile?.id;
+const noticeDescriptionFormat=2;
+let activeNotice=null;
+function cancelNoticeDetail(){
+ activeNotice?.controller.abort();
+ activeNotice=null;
+}
 function isRecentNotice(at,now){
  return Number.isFinite(at)&&at>0&&at<=now&&now-at<=noticeUnreadWindow;
 }
 function loadLocalNotices(){
+ cancelNoticeDetail();
+ const dialog=$('#notification-detail-dialog');
+ if(dialog.open){
+  dialogTransitions.closeNow(dialog);
+  $('#notification-detail-title').textContent='';
+  $('#notification-detail-body').replaceChildren();
+ }
  localNotices=[];
  pendingHomeworkDots.clear();
  homeworkNavUnread=false;
@@ -3539,9 +3785,25 @@ function loadLocalNotices(){
  }
  renderNotices();
 }
+function cachedNotice(entry,limit){
+ if(entry.kind!=='课程公告'||(entry.description?.length||0)+(entry.offlineDescription?.length||0)<=limit)return entry;
+ // Keep the full response in this window. Only the persisted copy has a size limit.
+ const clipped=(text,room)=>!text||room<=0?'':text.length<=room?text:
+  text.slice(0,room-1).replace(/[\uD800-\uDBFF]$/,'')+'…';
+ const description=clipped(entry.description,limit);
+ const offlineDescription=clipped(entry.offlineDescription,limit-description.length);
+ return {...entry,description,offlineDescription:offlineDescription||undefined};
+}
 function saveLocalNotices(){
  if(!state.profile)return;
- try{localStorage.setItem(notificationKey(),JSON.stringify({entries:localNotices,pending:[...pendingHomeworkDots],nav:homeworkNavUnread,unreadPolicy:1}));}catch{}
+ const flags={pending:[...pendingHomeworkDots],nav:homeworkNavUnread,unreadPolicy:1};
+ for(const limit of [12000,1000,0]){
+  try{
+   const entries=localNotices.map(entry=>cachedNotice(entry,limit));
+   localStorage.setItem(notificationKey(),JSON.stringify({entries,...flags}));
+   return;
+  }catch(error){if(error.name!=='QuotaExceededError')return;}
+ }
 }
 function updateUnreadIndicators(){
  $('#notification-dot').classList.toggle('hidden',!localNotices.some(entry=>!entry.read));
@@ -3554,6 +3816,24 @@ function acknowledgeHomeworkView(){
  if(homeworkMode==='pending')pendingHomeworkDots.clear();
  updateUnreadIndicators();
  saveLocalNotices();
+}
+function updateNoticeSummary(previous,entry){
+ if(!entry.description||entry.descriptionFormat!==noticeDescriptionFormat)return false;
+ if(previous.descriptionFormat===noticeDescriptionFormat){
+  if(previous.description===entry.description||previous.description&&previous.descriptionDetail)return false;
+ }else if(previous.description){
+  // Old entries did not distinguish a full offline copy from a list excerpt.
+  previous.offlineDescription=previous.description;
+ }
+ if(previous.offlineDescription){
+  const original=previous.offlineDescription.replace(/\s/g,'');
+  const excerpt=entry.description.replace(/\s/g,'').replace(/(?:…+|\.{3})$/,'');
+  if(!excerpt||original===excerpt||!original.startsWith(excerpt))delete previous.offlineDescription;
+ }
+ previous.description=entry.description;
+ previous.descriptionFormat=noticeDescriptionFormat;
+ delete previous.descriptionDetail;
+ return true;
 }
 function recordNotices(incoming,silentIds){
  const known=new Map(localNotices.map(entry=>[entry.id,entry])),fresh=[];
@@ -3569,6 +3849,7 @@ function recordNotices(incoming,silentIds){
    changed=true;
    continue;
   }
+  if(previous.kind&&entry.kind&&previous.kind!==entry.kind)continue;
   if(Number.isFinite(entry.at)&&entry.at>0&&previous.at!==entry.at){
    previous.at=entry.at;
    if(!silent&&!isRecentNotice(entry.at,now)){
@@ -3577,11 +3858,21 @@ function recordNotices(incoming,silentIds){
    }
    changed=true;
   }
-  for(const field of ['description','deadline']){
-   if(entry[field]&&!previous[field]){
-    previous[field]=entry[field];
+  if(entry.kind==='课程公告'){
+   const title=typeof entry.title==='string'?entry.title.trim():'';
+   if(title&&title!==previous.title){
+    previous.title=title;
+    if(activeNotice?.entry===previous)$('#notification-detail-title').textContent=title;
     changed=true;
    }
+   if(updateNoticeSummary(previous,entry))changed=true;
+  }else if(entry.description&&!previous.description){
+   previous.description=entry.description;
+   changed=true;
+  }
+  if(entry.deadline&&!previous.deadline){
+   previous.deadline=entry.deadline;
+   changed=true;
   }
  }
  if(changed){
@@ -3617,6 +3908,8 @@ function notificationDate(value){
  return Number.isFinite(value)?new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'时间未知';
 }
 function showNotificationDetail(entry){
+ if(!state.profile||!localNotices.includes(entry))return;
+ cancelNoticeDetail();
  markNoticesRead(entry.id);
  renderNotices();
  $('#notification-detail-title').textContent=entry.title||entry.kind;
@@ -3632,8 +3925,10 @@ function showNotificationDetail(entry){
  }
  content.append(details);
  const description=document.createElement('p');
- description.textContent=entry.description||'';
- if(entry.description||entry.kind==='课程公告')content.append(description);
+ const announcement=entry.kind==='课程公告';
+ description.textContent=announcement&&(!entry.description||entry.descriptionFormat!==noticeDescriptionFormat)?
+  '正在加载公告…':entry.description||'';
+ if(entry.description||announcement)content.append(description);
  if($('#official-page').classList.contains('hidden'))showAnimated('#notification-detail-dialog');
  else{
   const dialog=$('#notification-detail-dialog');
@@ -3641,20 +3936,34 @@ function showNotificationDetail(entry){
   showAnimated('#notification-detail-dialog',{modal:false});syncOfficialOverlays(true);
  }
  notificationsPanel.hidePopover();
- if(entry.kind==='课程公告'){
-  if(!entry.description)description.textContent='正在加载公告…';
+ if(announcement){
+  const owner=state.profile.id,controller=new AbortController();
+  activeNotice={entry,controller};
+  const current=()=>activeNotice?.controller===controller&&owner===state.profile?.id;
+  const offline=()=>entry.offlineDescription||entry.description;
   const query=new URLSearchParams({id:entry.id,title:entry.title||''});
-  api('/notifications/detail?'+query).then(result=>{
-   if(result.description){
+  api('/notifications/detail?'+query,undefined,{signal:controller.signal}).then(result=>{
+   if(!current())return;
+   if(result.description&&result.descriptionFormat===noticeDescriptionFormat){
     entry.description=result.description;
+    entry.descriptionFormat=noticeDescriptionFormat;
+    entry.descriptionDetail=true;
+    delete entry.offlineDescription;
     description.textContent=result.description;
     if(localNotices.includes(entry))saveLocalNotices();
-   }else if(!entry.description)description.textContent='暂无公告正文';
+   }else description.textContent=offline()||result.description||'暂无公告正文';
   }).catch(error=>{
-   if(!entry.description)description.textContent=[403,404].includes(error.code)?error.message:'公告加载失败';
+   if(!current())return;
+   const cached=offline();
+   if(cached)description.textContent=cached;
+   else{
+    description.textContent=[403,404].includes(error.code)?error.message:'公告加载失败';
+    globalThis.pojingDesktop?.reportError?.('notices','once');
+   }
   });
  }
 }
+$('#notification-detail-dialog').addEventListener('close',event=>{if(!event.currentTarget.open)cancelNoticeDetail();});
 $('#notification-detail-close').onclick=()=>dismissAnimated('#notification-detail-dialog');
 $('#notification-detail-dialog').addEventListener('cancel',event=>{
  event.preventDefault();

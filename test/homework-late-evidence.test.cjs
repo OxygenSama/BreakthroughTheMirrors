@@ -287,7 +287,10 @@ for (const observed of [0, 1]) {
     const lost = await f.runner.generate(item);
     assert.equal(lost.startUnconfirmed, true);
     const checked = await f.runner.requestStart(item, { useAI: false, interactive: true });
-    assert.equal(checked.status, observed ? 'external' : 'platform');
+    assert.equal(checked.status, observed ? 'external' : 'error');
+    assert.equal(checked.officialAction, observed ? undefined : 'start');
+    assert.equal(checked.canRetry, false);
+    assert.equal(checked.retryAt, undefined);
     assert.equal(checked.startUnconfirmed, !observed);
     await f.scan(120001);
     await f.runner.pump();

@@ -4,14 +4,15 @@
  const dateFormat=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
  const time=value=>dateFormat.format(value);
  const errors={
-  access:'暂时无法读取发布信息', 'rate-limit':'GitHub 暂时限制了检查次数',
-  network:'暂时无法连接 GitHub', timeout:'连接 GitHub 超时', redirect:'发布地址发生变化',
+  access:'暂时无法读取发布信息', 'rate-limit':'更新请求过于频繁',
+  network:'暂时无法连接更新服务', timeout:'连接更新服务超时', redirect:'发布地址发生变化',
   'invalid-version':'当前版本号无法识别', response:'发布数据格式异常', incomplete:'未能核对全部版本',
   aborted:'更新检查已中断', storage:'无法保存更新设置', busy:'检查中，请稍后再试',
   asset:'发布的更新包无效', integrity:'更新包校验失败', signature:'无法验证更新包签名',
   runtime:'当前运行环境不支持此更新包，请查看发布页'
  };
  const errorText=code=>Object.hasOwn(errors,code)?errors[code]:'检查失败，请稍后再试';
+ const cancelled=error=>error?.name==='AbortError'||error?.code==='aborted';
  const installing=phase=>['downloading','verifying','installing'].includes(phase);
  function percent({done,total}){
   if(!Number.isFinite(done)||!Number.isFinite(total)||total<=0)return null;
@@ -32,6 +33,7 @@
   if(phase==='rollback'&&!checking&&!error)return {status:'已恢复到上一版本',detail:'新版本'+label+' 未能正常启动'};
   if(phase==='failed'&&!checking){
    const detail=reason==='storage'?'无法保存更新文件，请检查磁盘空间和写入权限':
+    reason==='access'?'暂时无法下载更新包':
     Object.hasOwn(errors,reason)?errors[reason]:'请稍后重试';
    const retry=retryAt?'，请在 '+time(retryAt)+' 后重试':'';
    return {status:version?'安装'+label+' 失败':'安装失败',detail:detail+retry};
@@ -46,7 +48,7 @@
    const retry=enabled&&nextCheckAt?'将在 '+time(nextCheckAt)+' 重试':retryAt?'请在 '+time(retryAt)+' 后重试':'';
    detail=[available?errorText(error):'',retry].filter(Boolean).join(' · ');
   }
-  if(checking){status='正在检查更新…';detail=lastCheckedAt?'上次检查 '+time(lastCheckedAt):'正在连接 GitHub';}
+  if(checking){status='正在检查更新…';detail=lastCheckedAt?'上次检查 '+time(lastCheckedAt):'正在连接更新服务';}
   return {status,detail};
  }
 
@@ -63,6 +65,25 @@
   let state,manual=false,generation=0,saving=false,queuedDismiss;
   let restarting=false,promptTimer,rollbackShown=false,warned=false;
   let offered='',deferred='',notifyAfterClose=null;
+  const failures=new Set();
+  function report(code,active=true){
+   if(failures.has(code)===active)return;
+   if(active)failures.add(code);else failures.delete(code);
+   root.pojingDesktop?.reportError?.(code,active);
+  }
+  function reportChanges(next){
+   const {installation,checking,error}=next,phase=installation?.phase;
+   // A saved failure can appear in the first snapshot and again on every refresh.
+   if(phase==='failed'||phase==='rollback'){
+    if(state&&(phase!==state.installation?.phase||installation.version!==state.installation?.version))
+     report('update-install');
+   }else if(phase==='ready'||phase==='idle'&&!checking)report('update-install',false);
+   if(checking||state?.checking&&state.enabled&&!next.enabled&&!manual)return;
+   // The update manager also copies a download failure into its top-level error.
+   if(!error||phase==='failed'&&(!installation.error||error===installation.error))report('update-check',false);
+   else if(state&&error!=='aborted'&&error!=='busy'&&
+     (state.checking||error!==state.error||next.lastAttemptAt!==state.lastAttemptAt))report('update-check');
+  }
   const supported=()=>!!state.installation&&typeof desktop.installUpdate==='function'&&typeof desktop.restartForUpdate==='function';
   const readyVersion=()=>supported()&&state.installation.phase==='ready'?state.installation.version:'';
   const isInstallable=()=>supported()&&state.installation.phase==='idle';
@@ -165,6 +186,7 @@
   }
 
   function render(next,notify=false){
+   reportChanges(next);
    state=next;
    const {status,detail}=describe(state);
    const phase=state.installation?.phase;
@@ -191,7 +213,7 @@
   async function refresh(){
    const initial=generation;
    try{const next=await desktop.updateStatus();if(generation===initial)render(next);}
-   catch{toast('无法读取更新设置');}
+   catch(error){if(generation===initial&&!cancelled(error)){report('update-check');toast('无法读取更新设置');}}
   }
   refresh();
   async function savePreference(input,dialog){
@@ -207,7 +229,7 @@
     const next=await (auto?desktop.enableAutoInstall(value):desktop.enableUpdates(value));
     if(initial===generation)render(next);
     if(dialog&&state.enabled===value)notifyAfterClose=value?null:dialog;
-   }catch{toast('无法保存更新设置');}
+   }catch(error){if(!cancelled(error)){report('update-check');toast('无法保存更新设置');}}
    finally{
     saving=false;
     syncControls();
@@ -251,7 +273,11 @@
      syncPrompt();
     }else if(phase==='failed'||install&&phase==='manual'&&!state.error)toast(describe(state).detail);
     else if(phase!=='ready'&&!installing(phase))toast(state.error?errorText(state.error):describe(state).status);
-   }catch{toast(install?'暂时无法安装更新':'暂时无法检查更新');}
+   }catch(error){
+    if(cancelled(error)||generation!==initial&&!state.checking&&!installing(state.installation?.phase))return;
+    report(install?'update-install':'update-check');
+    toast(install?'暂时无法安装更新':'暂时无法检查更新');
+   }
    finally{manual=false;syncControls();}
   }
   async function restartNow(){
@@ -271,18 +297,23 @@
    let reason;
    try{
     reason=canPromptUpdate()?(await desktop.restartForUpdate()).error:'busy';
-    if(reason==='')return;
-   }catch{reason='failed';}
+    if(reason===''){report('update-install',false);return;}
+   }catch(error){reason=cancelled(error)?'aborted':'failed';}
    restarting=false;
    syncControls();
+   if(reason==='aborted')return;
    if(ready.open)dismiss(ready);
    if(reason==='unavailable')refresh();
+   if(reason!=='busy'&&reason!=='unavailable')report('update-install');
    toast(reason==='busy'?'当前任务尚未结束，请稍后重启':reason==='unavailable'?'更新尚未就绪，请重新检查':'无法重启，请稍后重试');
   }
   restart.onclick=restartNow;
   check.onclick=()=>run(false);
   action.onclick=()=>readyVersion()?restartNow():run(true);
-  release.onclick=()=>desktop.openRelease().catch(()=>toast('无法打开 GitHub 发布页'));
+  release.onclick=async()=>{
+   try{await desktop.openRelease();if(!state?.error)report('update-check',false);}
+   catch(error){if(!cancelled(error)){report('update-check');toast('无法打开 GitHub 发布页');}}
+  };
  }
  const api={bind,describe};
  if(typeof module==='object'&&module.exports)module.exports=api;

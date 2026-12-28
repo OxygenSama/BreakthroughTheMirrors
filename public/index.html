@@ -6,7 +6,7 @@
 </defs><symbol id="pojing-logo" viewBox="0 0 128 128"><use href="#pojing-logo-background"/><use href="#pojing-logo-left"/><use href="#pojing-logo-right"/><use href="#pojing-logo-spark"/></symbol><symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.343-5.657L20 8.686m0-4v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
 <div id="app-backdrop" aria-hidden="true"></div>
 <div id="app-shell">
-<div class="titlebar"><span class="window-brand"><svg class="window-logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg>破镜</span>
+<div class="titlebar"><span class="window-brand"><svg class="window-logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo"/></svg><span id="window-name">破镜</span></span>
 <div class="window-actions"><button data-window="minimize" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h8"/></svg></button><button data-window="maximize" aria-label="最大化"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx=".5"/></svg></button><button data-window="close" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 8 8m0-8-8 8"/></svg></button></div></div>
 <aside class="sidebar">
 <button id="sidebar-toggle" type="button" aria-controls="primary-navigation" aria-expanded="true" aria-label="折叠侧栏" title="折叠侧栏"><svg class="rail-logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><use href="#pojing-logo-background"/><use class="pojing-logo-left" href="#pojing-logo-left"/><use class="pojing-logo-right" href="#pojing-logo-right"/><use class="pojing-logo-spark" href="#pojing-logo-spark"/></svg><span id="sidebar-greeting" class="nav-label"></span></button>
@@ -88,7 +88,7 @@
 </section>
 <section id="official-page" class="page hidden">
 <div class="official-toolbar"><button id="official-back" class="back-button" type="button" aria-label="返回全部课程" title="返回全部课程"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 4-4 4 4 4"/></svg></button>
-<h2 id="official-course-title">课程</h2><button id="official-homework-explanation" class="secondary" type="button" hidden>作业详情</button></div>
+<h2 id="official-course-title">课程</h2><span id="official-homework-hint" hidden></span><button id="official-homework-explanation" class="secondary" type="button" hidden>作业详情</button></div>
 <div id="official-content">
 <div id="official-surface"><p>正在打开官方页面…</p></div></div>
 </section>
@@ -120,7 +120,7 @@
 <div class="settings-grid">
 <div class="settings-column">
 <div class="card automation-card">
-<h2>程序设置</h2><div class="setting-row"><span id="startup-setting-label">开机自启动</span><input id="startup-setting" type="checkbox" role="switch" aria-labelledby="startup-setting-label" checked></div>
+<h2>程序设置</h2><div class="setting-row"><span id="startup-setting-label">开机自启动</span><input id="startup-setting" type="checkbox" role="switch" aria-labelledby="startup-setting-label"></div>
 <div class="setting-row"><span id="autologin-setting-label">自动登录</span><input id="autologin-setting" type="checkbox" role="switch" aria-labelledby="autologin-setting-label" checked></div>
 <label class="setting-row"><span id="delayed-checkin-label">延时签到（1 分钟）</span><input id="delayed-checkin" type="checkbox" role="switch" aria-labelledby="delayed-checkin-label"></label>
 <label class="setting-row">关闭窗口时<select id="close-action"><option value="minimize">最小化到托盘</option><option value="quit">退出程序</option></select></label>
@@ -159,7 +159,7 @@
 <h2>雨课堂连接</h2><dl><dt>学校</dt><dd id="profile-school">未连接</dd><dt>节点</dt><dd id="profile-node">changjiang.yuketang.cn</dd><dt>当前账号</dt><dd id="profile-info">未连接</dd></dl><button id="logout" class="secondary hidden">退出登录</button></div>
 <div class="card about-card">
 <div class="section-heading">
-<h2>关于破镜</h2><span class="version-label"><span id="about-version">1.0.0</span><span id="about-preview" hidden>测试版</span></span></div>
+<h2>关于破镜</h2><span class="version-label"><span id="about-version">1.1.0</span><span id="about-preview" hidden>测试版</span></span></div>
 <div id="updates" hidden>
 <div class="setting-row">
 <span id="automatic-updates-label">自动检查更新</span>
@@ -192,6 +192,12 @@
 <details>
 <summary id="about-history-title">更新历史</summary>
 <div class="about-scroll" role="region" tabindex="0" aria-labelledby="about-history-title">
+<div class="release-entry">
+<div class="release-heading"><h3>1.1.0</h3><time datetime="2026-12-28">2026-12-28</time></div>
+<p>优化公告排版，去掉多余的空格和空行。</p>
+<p>修复部分作业手动开始答题后无法托管的问题。</p>
+<p>优化更新链路，检查和下载更新均支持备用镜像。</p>
+</div>
 <div class="release-entry">
 <div class="release-heading"><h3>1.0.0</h3><time datetime="2026-12-28">2026-12-28</time></div>
 <h4>课堂</h4>

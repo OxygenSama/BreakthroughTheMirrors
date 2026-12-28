@@ -15,7 +15,7 @@ function appFiles(contents) {
   const files = new Map();
   for (const [name, bytes] of contents) {
     if (!/^(?:LICENSE|package\.json|server\.cjs|public\/.+|(?:lib|electron)\/[\w.-]+\.cjs|electron\/app\.ico)$/.test(name)) continue;
-    if (/^electron\/(?:launch|prepare-runtime)\.cjs$/.test(name)) continue;
+    if (/^electron\/(?:launch|prepare-runtime|dev-notification-link)\.cjs$/.test(name)) continue;
     files.set(name, bytes);
   }
   for (const name of ['LICENSE','package.json','server.cjs','electron/main.cjs','electron/preload.cjs',

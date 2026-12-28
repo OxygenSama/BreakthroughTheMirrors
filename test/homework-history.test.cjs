@@ -1,5 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {publishedLeaves,historyItem,applyExamCover}=require('../lib/homework-history.cjs');
+const {PlatformError}=require('../lib/platform.cjs');
 const {createHomeworkService,timestamp}=require('../lib/homework.cjs'),{activityPath}=require('../electron/course-route.cjs');
 test('only published homework, papers, and quizzes enter history, including nested sections',()=>{
  const data={course_chapter:[{section_leaf_list:[{leaf_list:[{id:1,leaf_type:5,start_time:1000},{id:2,leaf_type:6,start_time:1000,is_show:false},{id:3,leaf_type:7},{id:4,leaf_type:9,start_time:3000},{id:5,leaf_type:6,start_time:1000}]}]}]};
@@ -34,6 +35,69 @@ function fixture(){
   else if(url.includes('/logs/learn/'))data={activities:[],has_more:false};else if(url.includes('/todo_list/'))data={result:[]};else throw Error('unexpected route');return {body:{success:true,data}};
  }};return {p,calls};
 }
+for(const stage of ['chapter','schedule']){
+ test('history repeats only the failed '+stage+' GET with the same free SKU and course sign',async()=>{
+  const {p,calls}=fixture(),request=p.request.bind(p);
+  let attempts=0;
+  p.request=async(url,options)=>{
+   const response=await request(url,options);
+   if(url.includes('/classrooms/'))response.body.data.sku_id='0';
+   if(url.includes('/course/'+stage)&&++attempts===1){
+    if(stage==='chapter')return {status:503,body:response.body};
+    throw new PlatformError('连接雨课堂失败，请检查节点和网络');
+   }
+   return response;
+  };
+  const result=await createHomeworkService().history(p);
+  assert.equal(result.items.length,2);assert.deepEqual(result.issues,[]);
+  assert.equal(result.failedCourses,0);assert.equal(result.detailFailures,0);
+  for(const part of ['courses/list','classrooms/','logs/learn/','course/chapter','course/schedule']){
+   const urls=calls.filter(url=>url.includes('/'+part));
+   assert.equal(urls.length,part==='course/'+stage?2:1,part);
+   if(part.startsWith('course/'))assert.match(urls[0],/[?&]sku_id=9&sign=course_sign/);
+   assert.equal(new Set(urls).size,1);
+  }
+ });
+}
+for(const [stage,code,cause] of [['chapter',403,'access'],['schedule',429,'limit']]){
+ test('history reports a sanitized '+stage+' failure without replaying HTTP '+code+' or caching a partial result',async()=>{
+  const {p,calls}=fixture(),service=createHomeworkService(),request=p.request.bind(p);
+  const original=await service.history(p);
+  p.request=async(url,options)=>{
+   const response=await request(url,options);
+   if(url.includes('/course/'+stage))return {status:code,body:{msg:'private-upstream-detail'}};
+   return response;
+  };
+  calls.length=0;
+  const partial=await service.history(p,{force:true});
+  assert.equal(calls.filter(url=>url.includes('/course/'+stage)).length,1);
+  assert.equal(partial.failedCourses,stage==='chapter'?1:0);
+  assert.equal(partial.detailFailures,stage==='schedule'?1:0);
+  assert.deepEqual(partial.issues,[{courseName:'示例课程',stage,cause}]);
+  assert.doesNotMatch(JSON.stringify(partial),/private-upstream-detail/);
+  assert.deepEqual(partial.items.map(item=>item.id),original.items.map(item=>item.id));
+  p.request=request;
+  const recovered=await service.history(p);
+  assert.equal(calls.filter(url=>url.includes('/course/'+stage)).length,2);
+  assert.deepEqual(recovered.issues,[]);
+ });
+}
+test('a session change while reading history cancels the retry and discards the partial response',async()=>{
+ const {p,calls}=fixture(),request=p.request.bind(p),service=createHomeworkService(),progress=[];
+ p.request=async(url,options)=>{
+  const response=await request(url,options);
+  if(url.includes('/course/schedule')){
+   p.epoch++;
+   throw new PlatformError('雨课堂请求超时，请重试');
+  }
+  return response;
+ };
+ await assert.rejects(service.history(p,{onProgress:value=>progress.push(value)}),/账号已切换/);
+ assert.equal(calls.filter(url=>url.includes('/course/schedule')).length,1);
+ assert.deepEqual(progress,[]);
+ p.request=request;
+ assert.equal((await service.history(p)).items.length,2);
+});
 test('owned history uses signed course metadata, sorts by time, caches, and resolves a specific paper',async()=>{
  const {p,calls}=fixture(),service=createHomeworkService(),result=await service.history(p);assert.equal(result.items.length,2);assert.equal(result.items[0].leafId,'2');assert.equal(result.items[1].score,0);assert.equal(result.detailFailures,0);
  const count=calls.length;await service.history(p);assert.equal(calls.length,count);

@@ -317,3 +317,78 @@ test('withdrawn release clears the retry action but cannot re-enable a failed au
  assert.equal((await call('check')).installation.phase,'rollback');
  assert.equal(api.updateStore.ready(),'');
 });
+
+test('a GitHub outage still offers and installs a release through both mirrors, then checks GitHub first again',async t=>{
+ const {createHash}=require('node:crypto');
+ const {API_URL}=require('../lib/release-check.cjs');
+ const {downloadUpdate,updateAssetName}=require('../lib/release-asset.cjs');
+ const name=updateAssetName('1.1.0'),file=Buffer.from('package');
+ const feed=API_URL+'?per_page=30&page=1',metadata='https://gh-proxy.com/';
+ const files='https://ghproxy.net/'+RELEASES_URL;
+ const assetUrl=files+'/download/v1.1.0/'+name;
+ const calls=[];
+ let offline=true;
+ async function fetcher(url,options){
+  calls.push([options.method,url]);
+  assert.equal(options.credentials,'omit');
+  assert.equal(options.redirect,'manual');
+  assert(!Object.keys(options.headers).some(h=>/cookie|authorization/i.test(h)));
+  if(url===feed){
+   if(offline)throw TypeError('disconnected');
+   return stable();
+  }
+  if(url===metadata+feed)return stable();
+  if(url===metadata+API_URL+'/tags/v1.1.0'){
+   const [row]=await stable().json();
+   return Response.json({...row,assets:[{id:332,name,state:'uploaded',size:file.length,
+    digest:'sha256:'+createHash('sha256').update(file).digest('hex')}]});
+  }
+  if(url===files+'/latest/download/'+name)return new Response(null,{status:302,headers:{location:new URL(assetUrl).pathname}});
+  if(url===assetUrl)return new Response(file);
+  throw Error('unexpected request');
+ }
+ const api=installation({download:options=>downloadUpdate({...options,fetcher})});
+ const {call,events,opened,directory}=setup(t,fetcher,api);
+ call('auto-install',false);
+ const offer=await call('check');
+ assert.equal(offer.available?.version,'1.1.0');
+ assert.equal(offer.installation.phase,'idle');
+ assert.deepEqual(calls,[['GET',feed],['GET',metadata+feed]]);
+ await call('open');
+ assert.deepEqual(opened,[RELEASES_URL+'/tag/v1.1.0']);
+ const installed=await call('install');
+ assert.equal(installed.error,'');
+ assert.equal(installed.installation.phase,'ready');
+ assert.equal(api.updateStore.ready(),'1.1.0');
+ assert.deepEqual(calls.slice(2),[
+  ['GET',feed],['GET',metadata+feed],['GET',metadata+API_URL+'/tags/v1.1.0'],
+  ['HEAD',files+'/latest/download/'+name],['GET',assetUrl],
+ ]);
+ const visible=JSON.stringify(events)+fs.readFileSync(path.join(directory,'updates.json'),'utf8');
+ assert.doesNotMatch(visible,/viaMirror|gh-proxy|ghproxy/);
+ offline=false;
+ await call('check');
+ assert.deepEqual(calls.slice(7),[['GET',feed]]);
+});
+
+test('a stale mirror preserves the last official offer and a fresh official check can withdraw it',async t=>{
+ let round=0;
+ const {call,events}=setup(t,async url=>{
+  if(url.startsWith('https://gh-proxy.com/'))return Response.json([{tag_name:'v1.0.1',draft:false,
+   prerelease:false,published_at:'2026-01-01T00:00:00Z'}]);
+  round++;
+  if(round===1)return stable();
+  if(round===2)throw TypeError('disconnected');
+  return Response.json([]);
+ },installation());
+ call('auto-install',false);
+ await call('check');
+ const stale=await call('install');
+ assert.equal(stale.error,'incomplete');
+ assert.equal(stale.available.version,'1.1.0');
+ assert.equal(stale.installation.phase,'idle');
+ assert(!events.some(([,state])=>state.installation?.phase==='downloading'));
+ const withdrawn=await call('check');
+ assert.equal(withdrawn.available,null);
+ assert.equal(withdrawn.error,'');
+});

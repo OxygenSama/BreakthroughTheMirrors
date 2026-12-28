@@ -411,6 +411,8 @@ details > summary::-webkit-details-marker { display: none; }
 .window-brand, .window-actions, .titlebar button { display: flex; align-items: center; }
 .window-brand { gap: 8px; font-size: 12px; line-height: 16px; }
 .window-logo { flex: none; width: var(--window-logo-size); height: var(--window-logo-size); }
+/* Center the visible glyphs with the logo while keeping text on the pixel grid. */
+#window-name { position: relative; top: .03em; }
 .titlebar button { justify-content: center; width: 46px; height: var(--title-height); -webkit-app-region: no-drag; }
 .titlebar button svg { width: 16px; height: 16px; }
 .titlebar button:hover { background: var(--hover); }
@@ -618,7 +620,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .notification-row { position: relative; display: grid; flex: none; grid-template-columns: minmax(0,1fr) auto; width: 100%; text-align: start; align-items: center; gap: 12px; min-height: 42px; padding: 7px 12px; border-radius: var(--radius-compact); font-size: 14px; transition: background-color var(--motion-feedback) ease; }
 .notification-row:focus-visible { outline-offset: -2px; }
 .notification-row:hover { background: var(--hover); }
-.notification-title, #notification-detail-body { overflow-wrap: anywhere; }
+.notification-title, #notification-detail-title, #notification-detail-body { overflow-wrap: anywhere; }
 .notification-row time { color: var(--subtle); font-size: var(--font-small); }
 .notification-row .unread-dot { left: 3px; top: calc(50% - 3.5px); }
 #notification-detail-dialog { --solid-veil: var(--notice-veil); width: min(600px,calc(100vw - 32px)); }
