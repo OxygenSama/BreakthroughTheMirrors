@@ -7,6 +7,7 @@
   "description": "破镜：雨课堂本地客户端",
   "scripts": {
     "start": "node electron/launch.cjs",
+    "pretest": "node -e \"if (process.platform === 'win32') require('electron')\"",
     "test": "node --test test/*.test.cjs",
     "desktop": "node electron/launch.cjs",
     "prepare:vault": "node scripts/prepare-vault.cjs",

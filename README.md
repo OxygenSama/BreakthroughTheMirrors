@@ -22,7 +22,8 @@ npm.cmd test
 npm.cmd start
 ```
 
-- `npm.cmd ci` 按锁文件安装依赖。首次启动时需要获取 Electron 运行时，请保持网络可用。
+- `npm.cmd ci` 按锁文件安装依赖。首次执行测试或启动程序时需要获取 Electron 运行时，请保持网络可用。
+- `npm.cmd test` 会在并行测试前先准备 Electron，避免多个测试进程同时解压同一个运行时。
 - `prepare:vault` 从 [Vault.cs](native/Vault.cs) 编译本机凭据助手。启动时也会检查并按需编译该文件。
 - 安装依赖后，可双击 [启动最新版.vbs](启动最新版.vbs) 或使用 `npm.cmd run desktop`。再次打开会唤起已有窗口。
 - 桌面端的本地服务仅监听 `127.0.0.1:18963`。单独运行 `npm.cmd run start:service` 会打开独立的本地服务，默认端口为 `18961`，在终端按 Ctrl+C 可停止。
