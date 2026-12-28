@@ -9,10 +9,10 @@
 
 ## 计划索引
 
-- [ ] 代码检查与格式化([01-lint](./plans/01-lint/index.md)): 引入 antfu eslint
-- [ ] 提交规范([02-git-hook](./plans/02-git-hook/index.md)): 引入 husky 和 commit lint
-- [ ] 持续集成([03-ci](./plans/03-ci/index.md)): 引入 GitHub Action CI
-- [ ] 全量整理([04-refactor](./plans/04-refactor/index.md)): 全量代码整理
-- [ ] 渲染层迁移([05-renderer](./plans/05-renderer/index.md)): 引入 vite react
-- [ ] 测试迁移([06-test](./plans/06-test/index.md)): 移除无用和低质量测试, 引入 vitest
-- [ ] 发版体系([07-release](./plans/07-release/index.md)): 引入基于 tag 的 GitHub Action Release
+- [ ] 代码检查与格式化([01-lint](./plans/01-lint.md)): 引入 antfu eslint
+- [ ] 提交规范([02-git-hook](./plans/02-git-hook.md)): 引入 husky 和 commit lint
+- [ ] 持续集成([03-ci](./plans/03-ci.md)): 引入 GitHub Action CI
+- [ ] 全量整理([04-refactor](./plans/04-refactor.md)): 全量代码整理
+- [ ] 渲染层迁移([05-renderer](./plans/05-renderer.md)): 引入 vite react
+- [ ] 测试迁移([06-test](./plans/06-test.md)): 移除无用和低质量测试, 引入 vitest
+- [ ] 发版体系([07-release](./plans/07-release.md)): 引入基于 tag 的 GitHub Action Release

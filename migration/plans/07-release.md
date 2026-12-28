@@ -10,6 +10,6 @@
 
 配置文件见:
 
-- [tag.cjs](../../assets/tag.cjs): 一键 tag 脚本
+- [tag.cjs](../assets/tag.cjs): 一键 tag 脚本
 
 更新包 (`build:update`) 需发布者本机私钥签名, 不在 CI 中执行.
