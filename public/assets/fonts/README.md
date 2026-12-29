@@ -2,11 +2,11 @@
 
 本目录的字体均采用 SIL Open Font License 1.1。每个项目的版权和完整许可与字体一同保留。应用从本机按需加载 WOFF2，无需在系统中安装字体。以下对应关系用于 Windows 上的近似排印。Apple 平台优先使用系统字体。
 
-| 用途 | 文件与上游版本 | 授权 |
-| --- | --- | --- |
-| 常规西文、数字和计时 | [San Grotesque](https://github.com/BarclaySoftware/SanGrotesque/tree/0e68c8786dc8ce2167a024295eced76d125ed70f) · `SanGrotesque.woff2` · 100–900 | [San Grotesque Project Authors](SanGrotesque-OFL.txt) |
-| 大标题与西文斜体 | [Inter 4.1](https://github.com/rsms/inter/tree/v4.1/docs/font-files) · `InterVariable.woff2` 和 `InterVariable-Italic.woff2` · 100–900 · 光学尺寸 14–32 | [Inter Project Authors](Inter-OFL.txt) |
-| 简体汉字及全角标点 | [思源黑体 CN 2.005](https://github.com/adobe-fonts/source-han-sans/blob/a4f7cf94edfb9d7ffbdfc4841de276358bd7e0f2/Variable/WOFF2/OTF/Subset/SourceHanSansCN-VF.otf.woff2) · `SourceHanSansCN-VF.otf.woff2` · 250–900 | [Adobe](SourceHanSansCN-OFL.txt) |
+| 用途                 | 文件与上游版本                                                                                                                                                                                                      | 授权                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 常规西文、数字和计时 | [San Grotesque](https://github.com/BarclaySoftware/SanGrotesque/tree/0e68c8786dc8ce2167a024295eced76d125ed70f) · `SanGrotesque.woff2` · 100–900                                                                     | [San Grotesque Project Authors](SanGrotesque-OFL.txt) |
+| 大标题与西文斜体     | [Inter 4.1](https://github.com/rsms/inter/tree/v4.1/docs/font-files) · `InterVariable.woff2` 和 `InterVariable-Italic.woff2` · 100–900 · 光学尺寸 14–32                                                             | [Inter Project Authors](Inter-OFL.txt)                |
+| 简体汉字及全角标点   | [思源黑体 CN 2.005](https://github.com/adobe-fonts/source-han-sans/blob/a4f7cf94edfb9d7ffbdfc4841de276358bd7e0f2/Variable/WOFF2/OTF/Subset/SourceHanSansCN-VF.otf.woff2) · `SourceHanSansCN-VF.otf.woff2` · 250–900 | [Adobe](SourceHanSansCN-OFL.txt)                      |
 
 San Grotesque 基于 Pretendard Std 和 Inter，目标是匹配 SF Pro Text 的字宽。使用上游完整字形和特性，不按界面文案裁剪。各页面共用同一套西文排印。西文标题使用 Inter 的自动光学尺寸，计时使用等宽数字，正文使用比例数字，代码保留等宽字体。
 

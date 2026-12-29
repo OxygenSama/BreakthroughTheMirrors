@@ -1,18 +1,28 @@
-'use strict';
-const {app,BrowserWindow}=require('electron');
-const fs=require('node:fs');
-const path=require('node:path');
-const {createServer}=require('../../server.cjs');
+"use strict"
+const fs = require("node:fs")
+const path = require("node:path")
+const { app, BrowserWindow } = require("electron")
+const { createServer } = require("../../server.cjs")
 
-app.disableHardwareAcceleration();
-app.whenReady().then(async()=>{
- const local=createServer({port:0});
- const origin=await local.start();
- const win=new BrowserWindow({show:false,frame:false,width:1196,height:820,webPreferences:{backgroundThrottling:false}});
- const view=win.webContents;
- view.session.webRequest.onBeforeRequest((details,reply)=>reply({cancel:new URL(details.url).origin!==origin}));
- await win.loadURL(origin);
- const checks=await view.executeJavaScript(`(async()=>{
+app.disableHardwareAcceleration()
+app
+  .whenReady()
+  .then(async () => {
+    const local = createServer({ port: 0 })
+    const origin = await local.start()
+    const win = new BrowserWindow({
+      show: false,
+      frame: false,
+      width: 1196,
+      height: 820,
+      webPreferences: { backgroundThrottling: false },
+    })
+    const view = win.webContents
+    view.session.webRequest.onBeforeRequest((details, reply) =>
+      reply({ cancel: new URL(details.url).origin !== origin }),
+    )
+    await win.loadURL(origin)
+    const checks = await view.executeJavaScript(`(async()=>{
   document.querySelector('#notice-dialog').close();
   tab('settings');
   const card=document.querySelector('.api-card');
@@ -61,18 +71,22 @@ app.whenReady().then(async()=>{
   await closeChatMenu(true);
   const weights=['body','.api-field > span','.api-card h2','#chat-input'].map(s=>Number(getComputedStyle(document.querySelector(s)).fontWeight));
   return {checks:result,fields:{disabled,enabled},fonts:{ui,title,chat,picker,headings,nav:family('#advanced'),weights}};
- })()`);
- async function resize(width,height){
-  win.setContentSize(width,height);
-  for(let attempt=0;attempt<8;attempt++){
-   const [w,h]=await view.executeJavaScript('[innerWidth,innerHeight]');
-   if(Math.abs(w-width)<=2&&Math.abs(h-height)<=2)return;
-   await view.capturePage({x:0,y:0,width:1,height:1},{stayHidden:true,stayAwake:true});
-  }
-  throw Error('Window did not resize to '+width+' x '+height);
- }
- await resize(522,330);
- checks.composer=await view.executeJavaScript(`(async()=>{
+ })()`)
+    async function resize(width, height) {
+      win.setContentSize(width, height)
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const [w, h] = await view.executeJavaScript("[innerWidth,innerHeight]")
+        if (Math.abs(w - width) <= 2 && Math.abs(h - height) <= 2)
+          return
+        await view.capturePage(
+          { x: 0, y: 0, width: 1, height: 1 },
+          { stayHidden: true, stayAwake: true },
+        )
+      }
+      throw new Error(`Window did not resize to ${width} x ${height}`)
+    }
+    await resize(522, 330)
+    checks.composer = await view.executeJavaScript(`(async()=>{
   const send=document.querySelector('#chat-send');
   const button=()=>({
    type:send.type,label:send.getAttribute('aria-label'),
@@ -121,17 +135,65 @@ app.whenReady().then(async()=>{
    navigation:Array.from(document.querySelectorAll('#primary-navigation .nav-label')).every(el=>el.scrollWidth<=el.clientWidth+1)};
   remove.click();
   return {...summary,removed:chatDraft.length===4&&!chatDraft.some(item=>item.name===name)};
- })()`);
- await resize(480,250);
- checks.compact=await view.executeJavaScript(`(()=>{
+ })()`)
+    await resize(480, 250)
+    checks.compact = await view.executeJavaScript(`(()=>{
   const rect=s=>document.querySelector(s).getBoundingClientRect();
   const input=rect('#chat-input'),files=rect('#chat-attachments'),send=rect('#chat-send');
   return {room:rect('.chat-stage').height,sideBySide:files.left>=input.right-1&&files.top<input.bottom,
    visible:send.bottom<=innerHeight&&send.right<=innerWidth};
- })()`);
- fs.writeFileSync(path.join(app.getPath('userData'),'layout.json'),JSON.stringify(checks));
- win.destroy();
- local.server.closeAllConnections();
- local.server.close();
- app.exit(0);
-}).catch(error=>{console.error(error);app.exit(1);});
+ })()`)
+    checks.account = await view.executeJavaScript(`(async()=>{
+  const input=document.querySelector('#chat-input'),send=document.querySelector('#chat-send');
+  const picker=document.querySelector('#chat-model'),originalFetch=window.fetch;
+  const draft={id:'draft',title:'草稿',messages:[],connectionId:'saved',draftText:'unfinished',
+    draftAttachments:[{name:'notes.txt',kind:'text',text:'notes'}]};
+  let requests=0;
+  window.fetch=async(url,options)=>{
+    if(url==='/api/ai/chats')return Response.json({threads:[draft]});
+    if(String(url).startsWith('/api/ai/')){
+      requests++;
+      return Response.json({error:'unexpected request'},{status:400});
+    }
+    return originalFetch(url,options);
+  };
+  try {
+    state.profile={id:'example'};
+    state.ai={connections:[]};
+    connectionData={activeId:'latest',connections:[{id:'latest',name:'Latest'},{id:'saved',name:'Saved'}]};
+    await resetChat();
+    const restored=picker.value;
+    connectionData={activeId:'removed',connections:[{id:'latest',name:'Latest'}]};
+    syncChatModels();
+    const fallback=picker.value;
+    connectionData={connections:[]};
+    syncChatModels();
+    const hint=()=>{
+      send.click();
+      return Array.from(document.querySelectorAll('#toast-stack .toast-card'),el=>el.textContent);
+    };
+    state.sessionRestore={checkingOwner:'example'};
+    const checking=hint();
+    state.profile=null;
+    state.sessionRestore={pending:true};
+    const pending=hint();
+    state.sessionRestore={pending:false};
+    const signedOut=hint();
+    state.profile={id:'example'};
+    const missing=hint();
+    return {restored,fallback,checking,pending,signedOut,missing,requests,text:input.value,
+      files:Array.from(document.querySelectorAll('#chat-attachments .chat-draft'),el=>el.title)};
+  } finally {
+    window.fetch=originalFetch;
+  }
+ })()`)
+    fs.writeFileSync(path.join(app.getPath("userData"), "layout.json"), JSON.stringify(checks))
+    win.destroy()
+    local.server.closeAllConnections()
+    local.server.close()
+    app.exit(0)
+  })
+  .catch((error) => {
+    console.error(error)
+    app.exit(1)
+  })

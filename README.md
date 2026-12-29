@@ -57,7 +57,7 @@
 <details>
 <summary>🛠️ 从源码运行</summary>
 
-在 Windows x64 上安装 Git、Node.js 22.13 或更高版本、npm 和 .NET Framework 4.x 编译器，然后在 PowerShell 中运行以下命令。
+在 Windows x64 上安装 Git、Node.js 24 LTS（建议使用 24.15.0 及以上的 24.x 版本）、npm 和 .NET Framework 4.x 编译器，然后在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/OxygenSama/BreakthroughTheMirrors.git

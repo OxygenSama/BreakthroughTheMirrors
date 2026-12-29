@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": [
+    "src/main/**/*.ts",
+    "src/preload/**/*.ts",
+    "lib/**/*.ts",
+    "lib/**/*.cjs",
+    "scripts/**/*.ts",
+    "scripts/**/*.cjs",
+    "electron/**/*.ts",
+    "electron/**/*.cjs",
+    "server.ts",
+    "server.cjs"
+  ]
+}
