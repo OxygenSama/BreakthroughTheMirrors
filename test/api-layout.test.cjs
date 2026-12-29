@@ -60,6 +60,12 @@ test('the chat send arrow is visible before login and switches to a stop icon on
  assert.deepEqual(idle,initial);
 });
 
+test('repeated sends without an AI connection keep the draft and show one hint above the composer',windows,()=>{
+ const {hints,keptInput,hintAbove}=snapshot.composer;
+ assert.deepEqual(hints,['请先在设置中添加 AI 连接']);
+ assert.ok(keptInput&&hintAbove);
+});
+
 test('short high-DPI windows keep long model names and attachments inside the chat composer',windows,()=>{
  const c=snapshot.composer;
  assert.ok(Math.abs(c.width-522)<=2&&Math.abs(c.height-330)<=2);

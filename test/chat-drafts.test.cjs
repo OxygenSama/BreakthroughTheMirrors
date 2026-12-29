@@ -17,6 +17,7 @@ function section(start,end){
 const script=new vm.Script([
  section('function createChatThread()', 'function stopChatWelcome()'),
  section('function selectChat(', 'function chatTimeMarkup('),
+ section('function syncChatModels(', 'function chatFigure('),
  section('function renderChatDraft()', "$('#ai-chat-page').addEventListener('click'"),
  section("$('#chat-capture-slide').onclick=", 'let connectionDelete=null;'),
 ].join('\n'));
@@ -61,7 +62,8 @@ async function fixture(ids=[]){
   setInterval(){},clearInterval(){},requestAnimationFrame:()=>1,cancelAnimationFrame(){},
   updateCanPrompt:true,connectionWrite:null,connectionTest:null,enteringRoom:null,leavingLesson:false,slideDownloading:false,speechUI:{isBusy:()=>false},
   homeworkScheduledStart:false,homeworkOpening:false,pendingPlanRequests:0,homeworkJobs:[],
-  readAttachmentData:async()=>'',resetChatMenu(){},syncChatModels(){},renderChat(){},renderChatThreads(){},toast:s=>notices.push(s),
+  connectionData:{connections:[{id:'model'}]},connectionModelLabel:c=>c.id,
+  readAttachmentData:async()=>'',resetChatMenu(){},renderChat(){},renderChatThreads(){},toast:s=>notices.push(s),
  });
  script.runInContext(context);
  const restart=createRestart({
@@ -70,7 +72,6 @@ async function fixture(ids=[]){
   args:[],onError:assert.fail,
  });
  await context.resetChat();
- chatState.connectionId='model';
  return {api,events,history,context,state,chatState,$,notices,input,
   flush:context.window.pojingFlushChatDrafts,restart:()=>restart({forUpdate:true}),
   async tick(){for(const [id,fn] of [...timers]){timers.delete(id);fn();}await settle();},
@@ -78,6 +79,47 @@ async function fixture(ids=[]){
   saved:()=>history.load('one'),
  };
 }
+
+test('chat checks login and AI setup separately without consuming text or attachments',async()=>{
+ const f=await fixture(['A']);
+ f.context.connectionData={connections:[]};
+ f.context.syncChatModels();
+ f.context.fetch=assert.fail;
+ f.write('question');
+ const send=()=>f.$('#chat-form').onsubmit({preventDefault(){}});
+ await send();
+ assert.equal(f.notices.pop(),'请先在设置中添加 AI 连接');
+ assert.equal(f.$('#chat-model').value,'__configure');
+ assert.equal(f.input.value,'question');
+ assert.equal(f.chatState.threads[0].messages.length,1);
+ assert.deepEqual(f.chatState.threads[0].draftAttachments,[file('A')]);
+ f.state.sessionRestore={checkingOwner:'one'};
+ await send();
+ assert.equal(f.notices.pop(),'正在确认登录状态，请稍候');
+ f.state.profile=null;
+ f.state.sessionRestore={pending:true};
+ await send();
+ assert.equal(f.notices.pop(),'正在确认登录状态，请稍候');
+ f.state.sessionRestore={pending:false};
+ await send();
+ assert.equal(f.notices.pop(),'请先登录雨课堂');
+ assert.equal(f.input.value,'question');
+});
+
+test('the picker uses newly saved models and restores the conversation model if still available',async()=>{
+ const f=await fixture(['A','B']);
+ f.state.ai={connections:[]}; // A state event can arrive later than the save response.
+ f.context.connectionData={activeId:'new',connections:[{id:'new'},{id:'other'}]};
+ f.context.syncChatModels();
+ f.context.selectChat('B');
+ assert.equal(f.chatState.connectionId,'new');
+ f.history.save('one',[{...thread('A'),connectionId:'other'}]);
+ await f.context.resetChat();
+ assert.equal(f.$('#chat-model').value,'other');
+ f.context.connectionData={activeId:'removed',connections:[{id:'new'}]};
+ f.context.syncChatModels();
+ assert.equal(f.chatState.connectionId,'new');
+});
 
 test('an unattended restart leaves API edits, open papers and a pending login alone',async()=>{
  const f=await fixture();

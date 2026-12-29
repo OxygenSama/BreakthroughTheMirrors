@@ -84,8 +84,28 @@ test('a disclosure can reverse midway without jumping to the full content height
 function toastHost(){
  const animations=[],timers=[];let host;
  const document={defaultView:{getComputedStyle:()=>({opacity:'.7',transform:'matrix(1,0,0,1,0,4)'})},createElement:()=>({children:[],ownerDocument:document,className:'',setAttribute(){},append(...items){for(const item of items){item.parent=this;this.children.push(item);}},remove(){const children=this.parent.children;children.splice(children.indexOf(this),1);},getBoundingClientRect(){return {top:300-(host.children.length-host.children.indexOf(this))*50};},animate(frames,options){const item={node:this,frames,options,finished:Promise.resolve(),cancel(){}};animations.push(item);return item;}})};
- host=document.createElement('div');return {host,animations,timers,options:{setTimer:(callback,ms)=>{timers.push({callback,ms});return timers.length;},clearTimer(){}}};
+ host=document.createElement('div');return {host,animations,timers,options:{setTimer:(callback,ms)=>{timers.push({callback,ms});return timers.length;},clearTimer(id){timers[id-1].cancelled=true;}}};
 }
+test('repeated setup hints refresh the same card, including while it fades out',async()=>{
+ const f=toastHost(),toasts=createToasts(f.host,f.options);
+ const setup=message=>toasts.push(message,'chat-setup');
+ setup('登录');setup('登录');setup('登录');
+ assert.equal(f.host.children.length,1);
+ assert.equal(f.animations.length,1);
+ assert.ok(f.timers[0].cancelled&&f.timers[1].cancelled);
+ const first=f.host.children[0],closing=f.timers.at(-1).callback();
+ setup('添加连接');
+ await closing;
+ assert.equal(f.host.children.length,1);
+ assert.equal(f.host.children[0],first);
+ assert.equal(first.children[0].children[0].textContent,'添加连接');
+ toasts.push('完成');toasts.push('完成');
+ setup('添加连接');
+ assert.equal(f.host.children.length,3);
+ assert.equal(f.host.children[0],first);
+ await f.timers.at(-1).callback();
+ assert.equal(f.host.children.length,2);
+});
 test('new notifications lift older ones, and dismissal animates out before removing the slot',async()=>{
  const fixture=toastHost(),toasts=createToasts(fixture.host,fixture.options);
  toasts.push('第一条');const first=fixture.host.children[0];toasts.push('第二条');assert.equal(fixture.host.children.length,2);

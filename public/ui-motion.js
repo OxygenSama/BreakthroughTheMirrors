@@ -15,13 +15,29 @@
    entry.card.setAttribute?.('data-acrylic-motion','closing');
    const visible=host.ownerDocument.defaultView?.getComputedStyle(entry.card),from={opacity:visible?.opacity||1,transform:visible?.transform||'translateY(0) scale(1)'};entry.enter?.cancel();
    const animation=entry.card.animate([from,{opacity:0,transform:'translateY(9px) scale(.985)'}],{duration:duration(190),easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'});
-   await animation.finished.catch(()=>{});const before=positions();const index=entries.indexOf(entry);if(index<0)return;entries.splice(index,1);layout.get(entry)?.cancel();layout.delete(entry);entry.slot.remove();reflow(before);if(!entries.length)host.hidePopover?.();
+   entry.exit=animation;
+   await animation.finished.catch(()=>{});
+   if(entry.exit!==animation)return;
+   const before=positions();const index=entries.indexOf(entry);if(index<0)return;entries.splice(index,1);layout.get(entry)?.cancel();layout.delete(entry);entry.slot.remove();reflow(before);if(!entries.length)host.hidePopover?.();
   }
-  function push(message){
+  function push(message,group){
+   const current=group&&entries.find(entry=>entry.group===group);
+   if(current){
+    clearTimer(current.timer);
+    if(current.closing){
+     current.closing=false;
+     current.exit.cancel();
+     current.exit=null;
+     current.card.removeAttribute?.('data-acrylic-motion');
+    }
+    if(current.text.textContent!==String(message))current.text.textContent=String(message);
+    current.timer=setTimer(()=>dismiss(current),lifetime);
+    return;
+   }
    if(host.showPopover){if(host.matches(':popover-open'))host.hidePopover();host.showPopover();}
    const before=positions();while(entries.length>=3){const old=entries.shift();old.closing=true;clearTimer(old.timer);old.enter?.cancel();layout.get(old)?.cancel();layout.delete(old);old.slot.remove();}const slot=host.ownerDocument.createElement('div'),card=host.ownerDocument.createElement('div'),text=host.ownerDocument.createElement('span');
    slot.className='toast-slot';card.className='toast-card';text.textContent=String(message);card.append(text);slot.append(card);host.append(slot);
-   const entry={slot,card,closing:false};entries.push(entry);reflow(before);
+   const entry={slot,card,text,group,closing:false};entries.push(entry);reflow(before);
    entry.enter=card.animate([{opacity:0,transform:'translateY(16px) scale(.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:duration(280),easing:'cubic-bezier(.16,1,.3,1)'});
    entry.timer=setTimer(()=>dismiss(entry),lifetime);
 

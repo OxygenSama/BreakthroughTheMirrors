@@ -80,6 +80,13 @@ app.whenReady().then(async()=>{
    stop:!!send.querySelector('rect')?.getBoundingClientRect().width
   });
   const initial=button();
+  const input=document.querySelector('#chat-input'),previous=state.profile;
+  state.profile={id:'test-account'};
+  input.value='test question';
+  for(let i=0;i<3;i++)send.click();
+  state.profile=previous;
+  const hints=Array.from(document.querySelectorAll('#toast-stack .toast-card'),card=>card.textContent);
+  const keptInput=input.value==='test question';
   chatState.busy=true;
   renderChat();
   const busy=button();
@@ -87,7 +94,6 @@ app.whenReady().then(async()=>{
   renderChat();
   const name='文档 & '+ 'x'.repeat(105)+'.txt',model='课程连接 · '+ 'long-model-'.repeat(9);
   syncChatModels({connections:[{id:'model-id',name:model}],activeId:'model-id'});
-  const input=document.querySelector('#chat-input');
   input.value=('示例信息'+String.fromCharCode(10)).repeat(12);
   input.dispatchEvent(new Event('input'));
   chatDraft.push({name,kind:'text'},...Array(4).fill({name:'资料.txt',kind:'text'}));
@@ -96,6 +102,7 @@ app.whenReady().then(async()=>{
   document.getAnimations().forEach(a=>{if(a.effect?.getTiming().iterations<Infinity)a.finish()});
   const stage=document.querySelector('.chat-stage'),box=document.querySelector('#chat-attachments');
   const composer=document.querySelector('#chat-form').getBoundingClientRect();
+  const hint=document.querySelector('#toast-stack').getBoundingClientRect();
   const trigger=document.querySelector('#chat-model + button');
   const remove=box.querySelector('button'),first=remove.closest('.chat-draft');
   const fits=el=>{
@@ -106,6 +113,8 @@ app.whenReady().then(async()=>{
   const nav=document.querySelector('#primary-navigation .active').getBoundingClientRect();
   const bar=document.querySelector('#sidebar-indicator').getBoundingClientRect();
   const summary={initial,busy,idle:button(),width:innerWidth,height:innerHeight,
+   hints,keptInput,hintAbove:hint.height>0&&hint.top>=0&&hint.bottom<=composer.top&&
+    Math.abs(hint.left+hint.width/2-composer.left-composer.width/2)<1,
    accessible:[trigger,send,remove].every(fits),attachmentOverflow:box.scrollWidth-box.clientWidth,
    fullName:first.title===name,fullModel:trigger.title===model,room:stage.clientHeight,
    offset:Math.abs(bar.top+bar.height/2-nav.top-nav.height/2),

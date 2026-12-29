@@ -126,9 +126,18 @@ summary.chat-source-sites:hover { background: var(--control-hover); border-color
 .chat-stopped { font-size: 13px; color: var(--subtle); }
 .chat-stopped:not(:first-child) { margin-block-start: 8px; }
 .chat-composer {
+  anchor-name: --chat-composer;
   width: calc(100% - 2 * var(--chat-gutter)); margin-block: 6px 16px; padding: 10px 12px;
   border: 1px solid var(--border-control); border-radius: var(--panel-radius); background: var(--panel);
   transition: border-color var(--motion-feedback) ease,box-shadow var(--motion-feedback) ease;
+}
+@supports (position-area: top center) {
+  body:has(main.chat-active):not(:has(dialog[open])) .toast-stack:popover-open {
+    position-anchor: --chat-composer;
+    position-area: top center;
+    inset: auto;
+    margin: 0 0 12px;
+  }
 }
 .chat-composer:is(:focus-within,.drag-over) { border-color: var(--focus); }
 .chat-composer:focus-within { box-shadow: var(--shadow-raised); }

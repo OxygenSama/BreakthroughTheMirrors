@@ -36,8 +36,8 @@ function clearDraft(lessonId,problemId,revision){
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function safeImage(s){try{const u=new URL(s,location.origin);return u.protocol==='https:'||u.origin===location.origin||/^data:image\/(png|jpeg|webp|gif);base64,/i.test(s)?s:'';}catch{return '';}}
 const toastQueue=window.pojingMotion.createToasts($('#toast-stack'),{reducedMotion:()=>matchMedia('(prefers-reduced-motion: reduce)').matches});
-function toast(message,errorCode){
- toastQueue.push(message);
+function toast(message,errorCode,group){
+ toastQueue.push(message,group);
  if(errorCode)globalThis.pojingDesktop?.reportError?.(errorCode,'once');
 }
 async function api(path,data,{signal}={}){const response=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'X-Local-Token':key,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),signal});const result=await response.json();if(!response.ok){const error=new Error(result.error||'请求失败');error.status=response.status;error.code=result.code??response.status;error.retryAt=result.retryAt;error.unconfirmed=result.unconfirmed===true;error.checkinFailed=result.checkinFailed===true;error.searchStatus=result.searchStatus;if(error.code===401&&!path.startsWith('/login')&&path!=='/session/check')queueMicrotask(()=>expiredSession().catch(()=>{}));throw error;}return result;}
@@ -3220,10 +3220,13 @@ async function resetChat(){
    const interrupted=message.role==='assistant'&&message.pending&&!message.completedAt&&!message.error;
    return {...message,pending:false,...(interrupted?{error:'回复中断，未收到完整内容'}:{})};
   })}));
-  chatState.active=chatState.threads[0]?.id||null;
+  const first=chatState.threads[0];
+  chatState.active=first?.id||null;
+  chatState.connectionId=first?.connectionId||chatState.connectionId;
+  syncChatModels();
   chatState.loaded=true;
   globalThis.pojingDesktop?.reportError?.('chat-history',false);
-  showChatDraft(chatState.threads[0]);
+  showChatDraft(first);
  }catch(error){
   if(currentChatSession(session)){chatState.loadError=true;globalThis.pojingDesktop?.reportError?.('chat-history',true);toast(error.message);}
  }finally{
@@ -3287,7 +3290,17 @@ function selectChat(id,{restartWelcome=true,created=false}={}){
  if(created||leaving&&chatSaveTimer)saveChats();
 }
 function chatTimeMarkup(message){if(message.role==='assistant'&&(message.pending||message.error))return '';const value=message.role==='assistant'?message.completedAt:message.completedAt||message.createdAt;if(!Number.isFinite(value)||value<=0)return '';const d=new Date(value);if(!Number.isFinite(d.getTime()))return '';return '<time class="chat-time" datetime="'+d.toISOString()+'">'+esc(d.toLocaleString('zh-CN',{hour12:false}))+'</time>';}
-function syncChatModels(data=state.ai||{}){const picker=$('#chat-model');if(!picker)return;const list=data.connections||[],previous=chatState.connectionId||picker.value||data.activeId;picker.innerHTML=list.map(c=>'<option value="'+esc(c.id)+'">'+esc(connectionModelLabel(c))+'</option>').join('')+'<option value="__configure">配置新连接</option>';picker.value=list.some(c=>c.id===previous)?previous:data.activeId||list[0]?.id||'__configure';chatState.connectionId=picker.value==='__configure'?'':picker.value;picker.disabled=chatState.busy;window.refreshSelects?.(picker.parentElement);}
+function syncChatModels(data=connectionData){
+ const picker=$('#chat-model');
+ if(!picker)return;
+ const list=data.connections||[],previous=chatState.connectionId||picker.value;
+ const selected=list.find(c=>c.id===previous)||list.find(c=>c.id===data.activeId)||list[0];
+ picker.innerHTML=list.map(c=>'<option value="'+esc(c.id)+'">'+esc(connectionModelLabel(c))+'</option>').join('')+'<option value="__configure">配置新连接</option>';
+ picker.value=selected?.id||'__configure';
+ chatState.connectionId=selected?.id||'';
+ picker.disabled=chatState.busy;
+ window.refreshSelects?.(picker.parentElement);
+}
 function chatFigure(url,name='AI 生成的图片'){return window.pojingChatView.figure(url,name);}
 function renderChatThreads(){
  const list=$('#chat-threads');
@@ -3622,7 +3635,25 @@ function chatContext(messages){
   return {role:'user',content};
  });
 }
-$('#chat-form').onsubmit=async e=>{e.preventDefault();if(chatState.busy||chatAttaching||chatComposing||chatState.loading||chatState.loadError)return;const text=$('#chat-input').value.trim(),owner=state.profile?.id;if(!text&&!chatDraft.length)return;if(!owner||!chatState.connectionId){toast('登录后添加 AI 连接');return;}if(!chatState.active)newChat();const thread=chatState.threads.find(t=>t.id===chatState.active);thread.connectionId=chatState.connectionId;const first=!thread.messages.length;thread.messages.push({role:'user',createdAt:Date.now(),content:text,attachments:chatDraft.splice(0)});thread.draftText='';thread.draftAttachments=[];if(first)thread.title=window.pojingChatView.title(text||thread.messages[0].attachments[0].name);const messages=chatContext(thread.messages),reply={role:'assistant',createdAt:Date.now(),content:'',images:[],pending:true};thread.messages.push(reply);$('#chat-input').value='';$('#chat-input').style.height='auto';renderChatDraft();const session=chatSession,controller=new AbortController;chatState.busy=true;chatState.controller=controller;renderChat();const progressTimer=setInterval(()=>{if(!currentChatSession(session)||chatState.active!==thread.id)return;const node=$('#chat-messages').querySelector('[data-chat-index="'+(thread.messages.indexOf(reply))+'"] .chat-response-label');if(node)node.textContent=window.pojingChatProgress.label(reply);},500);
+$('#chat-form').onsubmit=async e=>{
+ e.preventDefault();
+ if(chatState.busy||chatAttaching||chatComposing||chatState.loading||chatState.loadError)return;
+ const text=$('#chat-input').value.trim(),owner=state.profile?.id;
+ if(!text&&!chatDraft.length)return;
+ if(state.sessionRestore?.pending||state.sessionRestore?.checkingOwner){
+  toast('正在确认登录状态，请稍候',null,'chat-setup');
+  return;
+ }
+ if(!owner){
+  toast('请先登录雨课堂',null,'chat-setup');
+  return;
+ }
+ if(!chatState.connectionId){
+  toast(connectionData.connections?.length?'请先选择模型':'请先在设置中添加 AI 连接',null,'chat-setup');
+  return;
+ }
+ if(!chatState.active)newChat();
+ const thread=chatState.threads.find(t=>t.id===chatState.active);thread.connectionId=chatState.connectionId;const first=!thread.messages.length;thread.messages.push({role:'user',createdAt:Date.now(),content:text,attachments:chatDraft.splice(0)});thread.draftText='';thread.draftAttachments=[];if(first)thread.title=window.pojingChatView.title(text||thread.messages[0].attachments[0].name);const messages=chatContext(thread.messages),reply={role:'assistant',createdAt:Date.now(),content:'',images:[],pending:true};thread.messages.push(reply);$('#chat-input').value='';$('#chat-input').style.height='auto';renderChatDraft();const session=chatSession,controller=new AbortController;chatState.busy=true;chatState.controller=controller;renderChat();const progressTimer=setInterval(()=>{if(!currentChatSession(session)||chatState.active!==thread.id)return;const node=$('#chat-messages').querySelector('[data-chat-index="'+(thread.messages.indexOf(reply))+'"] .chat-response-label');if(node)node.textContent=window.pojingChatProgress.label(reply);},500);
  let streamFrame=0;
  const renderStream=()=>{
   if(streamFrame||chatState.active!==thread.id)return;
