@@ -10,6 +10,48 @@ const nativeImage = {
     toPNG: () => Buffer.from("png-encoded"),
   }),
 }
+test("classroom paste checks clipboard type, input length, decoded pixels and PNG size", async () => {
+  const tooLarge = 12 * 1024 * 1024 + 1
+  const items = [
+    {
+      types: ["text/plain"],
+    },
+  ]
+  const decoded = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 1, height: 1 }),
+    toPNG: () => Buffer.from("png"),
+  }
+  const { readClassroomImage } = createChatClipboard({
+    clipboard: {
+      read: async () => items,
+    },
+    nativeImage: {
+      createFromBuffer(bytes) {
+        assert.equal(bytes.toString(), "raw")
+        return decoded
+      },
+    },
+  })
+  await assert.rejects(readClassroomImage(), /没有图片/)
+  items.push({
+    types: ["image/png"],
+    getType: async () => ({ size: tooLarge }),
+  })
+  await assert.rejects(readClassroomImage(), /12 MB/)
+  items[1].getType = async (type) => {
+    assert.equal(type, "image/png")
+    return new Blob(["raw"], { type })
+  }
+  assert.deepEqual(await readClassroomImage(), new Uint8Array(Buffer.from("png")))
+  decoded.toPNG = () => ({ length: tooLarge })
+  await assert.rejects(readClassroomImage(), /12 MB/)
+  decoded.getSize = () => ({ width: 8001, height: 4000 })
+  await assert.rejects(readClassroomImage(), /尺寸过大/)
+  decoded.isEmpty = () => true
+  await assert.rejects(readClassroomImage(), /没有图片/)
+})
+
 test("modern Electron image copying uses ClipboardItem and awaits asynchronous write", async () => {
   let release
   let item

@@ -113,7 +113,10 @@ function setup(
         this.beforeSubmit()
         if (outcome === "changed")
           throw new Error("官方未完整保存答案，已阻止交卷")
+        this.onSubmitRequested()
         submits++
+        if (outcome === "receipt-expired")
+          throw Object.assign(new Error("late timing error"), { submissionIssue: "deadline" })
         return { confirmed: outcome === "confirmed" }
       },
     }),
@@ -150,7 +153,7 @@ test("a random hand-in is scheduled only after the answers were saved and verifi
   await f.runner.pump()
   const job = f.runner.status()[0]
   assert.deepEqual(f.counts, {
-    reads: 1,
+    reads: 2,
     saves: 1,
     submits: 0,
     generations: 1,
@@ -323,6 +326,44 @@ test("failed save verification and missing exam deadlines both leave submission 
     assert.equal(f.counts.submits, 0)
   }
 })
+test("a restart during a scheduled preflight preserves the saved work without an uncertain receipt", async (t) => {
+  let snapshot
+  const f = setup(t, {
+    beforeHandIn() {
+      snapshot = f.persisted
+      throw new Error("read unavailable")
+    },
+  })
+  await f.runner.requestStart(f.item, { useAI: true })
+  await f.runner.pump()
+  f.clock = f.runner.status()[0].submitAt
+  await f.runner.pump()
+  assert.equal(f.counts.submits, 0)
+  assert.equal(f.runner.status()[0].submissionIssue, "preflight")
+  assert.equal(snapshot[0].status, "submitting")
+  assert.equal(snapshot[0].submitPreflight, true)
+  const restored = setup(t, { initial: snapshot })
+  restored.clock = f.clock
+  await restored.runner.pump()
+  const job = restored.runner.status()[0]
+  assert.equal(job.status, "saved")
+  assert.equal(job.savedVerified, true)
+  assert.equal(job.submitAt, undefined)
+  assert.notEqual(job.submissionIssue, "uncertain")
+  assert.equal(restored.counts.submits, 0)
+})
+
+test("a timing error after dispatch cannot establish that a scheduled hand-in was never sent", async (t) => {
+  const f = setup(t, { outcome: "receipt-expired" })
+  await f.runner.requestStart(f.item, { useAI: true })
+  await f.runner.pump()
+  f.clock = f.runner.status()[0].submitAt
+  await f.runner.pump()
+  await f.runner.pump()
+  assert.equal(f.counts.submits, 1)
+  assert.equal(f.runner.status()[0].submissionIssue, "uncertain")
+})
+
 test("unknown receipts remain pending until a read confirms completion, including across restarts", async (t) => {
   const f = setup(t, { outcome: "unknown" })
   await f.runner.requestStart(f.item, { useAI: true })

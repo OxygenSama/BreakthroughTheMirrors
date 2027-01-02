@@ -139,6 +139,7 @@ async function fixture(initial = snapshot("idle"), overrides = {}) {
   await settle()
   return {
     get,
+    document,
     desktop,
     flags,
     change,
@@ -286,21 +287,146 @@ test("phase labels and progress outrank a concurrent check and suppress prematur
   assert.deepEqual(f.calls, [])
 })
 
-test("the check-only bridge links to public releases and shows a retry time on failure", async () => {
-  const f = await fixture(snapshot("idle", { installation: null }), {
+test("manual checks on a check-only client show failures, retry time and public releases", async () => {
+  const initial = snapshot("idle", { installation: null })
+  const f = await fixture(initial, {
     installUpdate: undefined,
     restartForUpdate: undefined,
+    checkUpdates: async () => ({
+      ...initial,
+      error: "network",
+      available: null,
+      nextCheckAt: Date.now() + 60000,
+    }),
   })
   assert.equal(f.get("auto-install-row").hidden, true)
   assert.equal(f.get("view-release").hidden, false)
   await f.get("view-release").onclick()
   assert.deepEqual(f.calls, ["release"])
-  f.change({ enabled: true, error: "access", nextCheckAt: Date.now() + 60000 })
+  const check = f.get("check-updates")
+  await check.onclick()
+  assert.deepEqual(f.messages, ["暂时无法连接更新服务"])
   assert.equal(f.get("update-time").hidden, false)
   assert.match(f.get("update-time").textContent, /重试/)
   assert.equal(f.get("view-release").hidden, false)
   assert.equal(f.get("view-release").textContent, "查看发布页")
   assert.equal(f.get("update-action").hidden, true)
+  f.desktop.checkUpdates = async () => initial
+  await check.onclick()
+  assert.equal(f.messages.at(-1), `发现新版 ${version}`)
+  assert.equal(f.get("view-release").hidden, false)
+})
+
+test("repeated checks with no newer release update settings without a toast", async () => {
+  for (const installation of [
+    null,
+    { phase: "idle" },
+  ]) {
+    const initial = snapshot("idle", { installation, available: null })
+    const f = await fixture(initial, {
+      checkUpdates: async () => ({
+        ...initial,
+        lastCheckedAt: Date.now(),
+      }),
+    })
+    const check = f.get("check-updates")
+    for (let i = 0; i < 3; i++) {
+      await check.onclick()
+      assert.equal(check.disabled, false)
+    }
+    assert.equal(f.get("update-status").textContent, "暂无新的正式版")
+    assert.match(f.get("update-time").textContent, /上次检查/)
+    assert.deepEqual(f.messages, [])
+  }
+})
+
+test("a late check-only client waits for visibility and acknowledges a notice once", async () => {
+  const initial = snapshot("idle", { installation: null, pendingOffer: true })
+  const shown = []
+  const f = await fixture(initial, {
+    confirmUpdateOffer: async selected => shown.push(selected),
+  })
+  f.flags.hidden = true
+  f.tick()
+  assert.deepEqual(f.messages, [])
+  assert.deepEqual(shown, [])
+  f.flags.hidden = false
+  f.tick()
+  f.change(initial)
+  f.tick()
+  assert.deepEqual(f.messages, [`发现新版 ${version}，可在「关于破镜」查看`])
+  assert.deepEqual(shown, [version])
+  assert(!f.get("update-offer-dialog").open)
+})
+
+test("a manual failure while a restart is pending keeps the action and explains the retry", async () => {
+  const request = Promise.withResolvers()
+  const initial = snapshot("ready")
+  const f = await fixture(initial, {
+    checkUpdates: () => request.promise,
+  })
+  f.tick()
+  f.get("update-later").onclick()
+  const result = f.get("check-updates").onclick()
+  f.change({ ...initial, checking: true })
+  assert.match(f.get("update-time").textContent, /正在检查/)
+  const failed = { ...initial, error: "network", nextCheckAt: Date.now() + 900000 }
+  f.change(failed)
+  request.resolve(failed)
+  await result
+  f.tick()
+  assert.match(f.get("update-status").textContent, /已安装/)
+  assert.match(f.get("update-time").textContent, /重启.*暂时无法连接更新服务.*重试/)
+  assert.equal(f.get("update-action").textContent, "立即重启")
+  assert(!f.get("update-action").disabled && !f.ready.open)
+  assert.deepEqual(f.messages, ["暂时无法连接更新服务"])
+  f.desktop.checkUpdates = async () => initial
+  await f.get("check-updates").onclick()
+  assert.equal(f.get("update-time").textContent, "重启破镜后生效")
+  assert.equal(f.messages.length, 1)
+})
+
+test("a queued offer is acknowledged only after a visible prompt and installs the displayed version", async () => {
+  const choices = []
+  const initial = snapshot("idle", { autoInstall: false, pendingOffer: true })
+  const f = await fixture(initial, {
+    confirmUpdateOffer: async selected => choices.push(["shown", selected]),
+    installUpdate: async (selected) => {
+      choices.push(["install", selected])
+      return snapshot("idle", {
+        available: { version: "0.2.231" },
+        pendingOffer: true,
+      })
+    },
+  })
+  f.flags.hidden = true
+  f.tick()
+  await setSwitch(f, "automatic-updates", false)
+  f.flags.hidden = false
+  f.tick()
+  assert.deepEqual(choices, [])
+  await setSwitch(f, "automatic-updates", true)
+  f.tick()
+  f.tick()
+  assert.deepEqual(choices, [
+    ["shown", version],
+  ])
+  await f.get("update-offer-install").onclick()
+  assert(!f.get("update-offer-dialog").open)
+  f.tick()
+  assert.deepEqual(choices, [
+    ["shown", version],
+    ["install", version],
+    ["shown", "0.2.231"],
+  ])
+  assert.equal(f.get("update-offer-version").textContent, "0.2.231")
+  f.get("update-offer-later").onclick()
+  f.change(snapshot("idle", {
+    available: { version: "0.2.231" },
+    pendingOffer: true,
+  }))
+  f.tick()
+  assert(!f.get("update-offer-dialog").open)
 })
 
 test("a public preview with no newer stable release explains its state without asking for sign-in", async () => {
@@ -497,6 +623,16 @@ test("a busy task at click time blocks restart and backend errors leave a retrya
   }
 })
 
+test("a previous rollback remains retryable without repeating the notification on every launch", async () => {
+  const previous = snapshot("rollback")
+  previous.installation.announced = true
+  const f = await fixture(previous)
+  f.change(previous)
+  assert.equal(f.messages.length, 0)
+  assert.match(f.get("update-status").textContent, /恢复/)
+  assert.equal(f.get("update-action").textContent, "重试安装")
+})
+
 test("rollback is announced once and failure diagnostics stay within the fixed message set", async () => {
   const f = await fixture(snapshot("rollback", { available: null }))
   f.change(snapshot("rollback", { available: null }))
@@ -561,6 +697,105 @@ async function setSwitch(f, id, value) {
   input.checked = value
   await input.onchange()
 }
+
+function focusControl(f, id, ownerId = "settings") {
+  const control = f.get(id)
+  const owner = f.get(ownerId)
+  const { document } = f
+  document.body = {
+    matches: () => false,
+  }
+  document.activeElement = control
+  owner.contains = target => target === control
+  owner.matches = () => !!owner.hidden || !!owner.closing || (ownerId !== "settings" && !owner.open)
+  control.matches = selector => selector.includes(":disabled") && control.disabled
+  control.checkVisibility = () => !control.hidden
+  control.focus = (options) => {
+    assert.equal(options.preventScroll, true)
+    document.activeElement = control
+  }
+  let disabled = control.disabled
+  Object.defineProperty(control, "disabled", {
+    get: () => disabled,
+    set(value) {
+      disabled = value
+      if (value && document.activeElement === control)
+        document.activeElement = document.body
+    },
+  })
+  return control
+}
+
+test("after checking or saving, keyboard focus returns to the initiating control", async () => {
+  for (const id of [
+    "automatic-updates",
+    "auto-install-updates",
+    "check-updates",
+    "update-offer-check",
+    "update-ready-check",
+  ]) {
+    const ready = id === "update-ready-check"
+    const offer = id === "update-offer-check"
+    const initial = snapshot(ready ? "ready" : "idle", {
+      autoInstall: !offer,
+      available: offer
+        ? { version }
+        : null,
+    })
+    const f = await fixture(initial)
+    if (offer)
+      f.change(initial, true)
+    f.tick()
+    const owner = ready || offer
+      ? id.replace(/check$/, "dialog")
+      : "settings"
+    const control = focusControl(f, id, owner)
+    const pending = id === "check-updates"
+      ? control.onclick()
+      : setSwitch(f, id, false)
+    assert.equal(f.document.activeElement, f.document.body, id)
+    await pending
+    assert.equal(f.document.activeElement, control, id)
+    if (id === "automatic-updates") {
+      f.desktop.enableUpdates = async () => {
+        throw new Error("storage")
+      }
+      await setSwitch(f, id, true)
+      assert(!control.checked && !control.disabled)
+      assert.equal(f.document.activeElement, control)
+    }
+  }
+})
+
+test("a delayed check respects other focus, hidden pages, open dialogs and inactive windows", async () => {
+  for (const reason of [
+    "moved",
+    "page",
+    "dialog",
+    "background",
+    "hidden",
+    "disabled",
+  ]) {
+    const pending = Promise.withResolvers()
+    const initial = snapshot("idle", { available: null })
+    const f = await fixture(initial, {
+      checkUpdates: () => pending.promise,
+    })
+    const check = focusControl(f, "check-updates")
+    const task = check.onclick()
+    if (reason === "moved")
+      f.document.activeElement = f.get("automatic-updates")
+    f.get("settings").hidden = reason === "page"
+    f.flags.otherDialog = reason === "dialog"
+    f.flags.focused = reason !== "background"
+    check.hidden = reason === "hidden"
+    const expected = f.document.activeElement
+    pending.resolve({ ...initial, checking: reason === "disabled" })
+    await task
+    assert.equal(f.document.activeElement, expected, reason)
+  }
+})
+
 test("turning checks off keeps manual checks live, and restores either automatic installation preference", async () => {
   for (const remembered of [false, true]) {
     const f = await fixture(snapshot("idle", { autoInstall: remembered, available: null }))
@@ -651,7 +886,8 @@ test("closing while a preference is being stored waits for the result and notifi
     enableUpdates: () => pending.promise,
   })
   f.tick()
-  const saving = setSwitch(f, "update-ready-check", false)
+  const input = focusControl(f, "update-ready-check", "update-ready-dialog")
+  const saving = setSwitch(f, input.id, false)
   f.ready.outside()
   assert(f.ready.open)
   f.ready.dispatchEvent(new Event("cancel", { cancelable: true }))
@@ -661,6 +897,7 @@ test("closing while a preference is being stored waits for the result and notifi
   pending.resolve(next)
   await saving
   assert(!f.ready.open)
+  assert.equal(f.document.activeElement, f.document.body)
   assert.equal(f.messages.length, 1)
   assert(!f.get("automatic-updates").checked)
 })
@@ -728,18 +965,27 @@ test("a successful restart after disabling automatic checks dismisses the dialog
   assert.deepEqual(f.messages, ["已关闭自动检查更新，可在设置里手动更新"])
   assert.equal(f.calls.at(-1), "restart")
 })
-test("a new version appearing during install needs a fresh offer", async () => {
+test("installing or retrying from settings targets only the displayed version", async () => {
   const next = snapshot("idle", {
     available: { version: "0.2.231" },
   })
-  const f = await fixture(snapshot("idle"), {
-    installUpdate: async () => next,
-  })
-  await f.get("update-action").onclick()
-  f.tick()
-  assert(f.get("update-offer-dialog").open)
-  assert.equal(f.get("update-offer-version").textContent, next.available.version)
-  assert.deepEqual(f.calls, ["#update-offer-dialog"])
+  for (const initial of [
+    snapshot("idle"),
+    snapshot("rollback", { available: null }),
+    snapshot("rollback", { available: next.available }),
+  ]) {
+    const f = await fixture(initial, {
+      installUpdate: async (selected) => {
+        assert.equal(selected, version)
+        return next
+      },
+    })
+    await f.get("update-action").onclick()
+    f.tick()
+    assert(f.get("update-offer-dialog").open)
+    assert.equal(f.get("update-offer-version").textContent, next.available.version)
+    assert.deepEqual(f.calls, ["#update-offer-dialog"])
+  }
 })
 
 test("explicit installation begins and announces once while the acrylic exit and download are still pending", async () => {
@@ -796,6 +1042,19 @@ test("choosing this install and switching future checks off gives a single notif
   f.tick()
   assert(f.ready.open && !f.get("update-ready-check").checked)
   assert(!f.get("update-ready-check").disabled)
+})
+
+test("a retry superseded by another release asks for a fresh decision before promising an install", async () => {
+  const f = await fixture(snapshot("failed"), {
+    installUpdate: async () => snapshot("idle", {
+      available: { version: "1.2.0" },
+    }),
+  })
+  await f.get("update-action").onclick()
+  f.tick()
+  assert(!f.messages.some(message => message.includes("将开始自动安装")))
+  assert.match(f.messages.at(-1), /1\.2\.0.*重新确认/)
+  assert(f.get("update-offer-dialog").open)
 })
 
 test("a delayed settings install announces immediately, reports a later failure and can be retried", async () => {

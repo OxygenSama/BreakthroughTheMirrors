@@ -1,5 +1,24 @@
 function createChatClipboard({ clipboard, ClipboardItem, nativeImage }) {
   return {
+    async readClassroomImage() {
+      const limit = 12 * 1024 * 1024
+      const item = (await clipboard.read()).find(entry => entry.types.includes("image/png"))
+      if (!item)
+        throw new Error("剪贴板里没有图片")
+      const blob = await item.getType("image/png")
+      if (blob.size > limit)
+        throw new Error("单张图片不能超过 12 MB")
+      const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
+      if (image.isEmpty())
+        throw new Error("剪贴板里没有图片")
+      const { width, height } = image.getSize()
+      if (width * height > 32_000_000)
+        throw new Error("图片尺寸过大")
+      const png = image.toPNG()
+      if (png.length > limit)
+        throw new Error("单张图片不能超过 12 MB")
+      return new Uint8Array(png)
+    },
     async copyText(text) {
       if (typeof text !== "string" || text.length > 500000)
         throw new Error("文字内容过长")

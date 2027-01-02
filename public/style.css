@@ -1321,7 +1321,8 @@ dialog :is(.close, .icon-close) {
   font-size: 13px;
   margin-bottom: 8px;
 }
-@media (max-width: 720px) {
+/* Stacking both documents needs enough height for two readable scroll areas. */
+@media (max-width: 720px) and (height > 480px) {
   #notice-dialog {
     width: min(556px, calc(100vw - 28px));
     height: min(700px, calc(100dvh - 48px));
@@ -1366,6 +1367,33 @@ dialog :is(.close, .icon-close) {
   }
   #notice-retry {
     min-height: 30px;
+  }
+}
+@media (max-height: 480px) {
+  #notice-dialog {
+    --dialog-pad: 10px;
+    width: min(928px, calc(100vw - 24px));
+  }
+  #notice-dialog .dialog-body {
+    grid-template-rows: auto minmax(4rem, 1fr) auto;
+    overflow-y: auto;
+  }
+  .notice-document {
+    padding: 8px;
+  }
+}
+@media (max-height: 280px) {
+  #notice-dialog .dialog-body {
+    gap: 6px;
+    padding-block: 6px;
+  }
+  .notice-document {
+    padding-block: 6px;
+  }
+  #notice-error {
+    font-size: 12px;
+    margin-bottom: 4px;
+    text-wrap: balance;
   }
 }
 #notice-title:focus,

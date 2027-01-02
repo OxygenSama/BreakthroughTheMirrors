@@ -10,6 +10,13 @@ const now = Math.floor(Date.now() / 1000) * 1000
 const past = now - 5000
 const future = now + 3600000
 
+test("partial notices distinguish missing deadline data from a cleared cutoff", () => {
+  assert.equal(assignmentTime(null, {}).deadlineCleared, undefined)
+  assert.equal(assignmentTime(null, { deadline: null }).deadlineCleared, true)
+  assert.equal(assignmentTime(null, { deadline: 0 }).deadlineCleared, true)
+  assert.equal(assignmentTime(null, { deadline: null, end_time: future }).deadline, future)
+})
+
 test("only valid raw dates can shorten a normalized millisecond deadline", () => {
   const rows = [
     { deadline: false, end_time: "0" },

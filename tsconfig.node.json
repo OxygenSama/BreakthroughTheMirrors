@@ -12,6 +12,8 @@
     "lib/**/*.cjs",
     "scripts/**/*.ts",
     "scripts/**/*.cjs",
+    "tsdown.config.mts",
+    "vite.config.mts",
     "electron/**/*.ts",
     "electron/**/*.cjs",
     "server.ts",

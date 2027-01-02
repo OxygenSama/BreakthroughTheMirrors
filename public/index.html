@@ -720,7 +720,7 @@
                 <div class="section-heading">
                   <h2>关于破镜</h2>
                   <span class="version-label"
-                    ><span id="about-version">1.1.1</span><span id="about-preview" hidden>测试版</span></span
+                    ><span id="about-version">1.1.7</span><span id="about-preview" hidden>测试版</span></span
                   >
                 </div>
                 <div id="updates" hidden>
@@ -785,6 +785,64 @@
                 <details>
                   <summary id="about-history-title">更新历史</summary>
                   <div class="about-scroll" role="region" tabindex="0" aria-labelledby="about-history-title">
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.7</h3>
+                        <time datetime="2027-01-02">2027-01-02</time>
+                      </div>
+                      <p>旧版为同一试卷留下多条记录时，只要交卷结果仍待核对，就会阻止重复交卷。</p>
+                      <p>课程更换试卷后停止原任务，需重新打开并核对新卷。写入开卷记录时已截止则不再请求开卷。</p>
+                      <p>修复同一门课中课堂试卷和其他作业编号相同时通知被合并的问题。</p>
+                    </div>
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.6</h3>
+                        <time datetime="2027-01-02">2027-01-02</time>
+                      </div>
+                      <p>交卷前再次核对题目和已保存的答案。若写入本机记录时已到截止时间，停止交卷。</p>
+                      <p>作业列表刷新异常时保留上次内容。同一试卷的课堂和课程入口共用手填草稿和通知。</p>
+                      <p>修复手动翻页时页面跳回、重新跟随老师时显示旧课件的问题。</p>
+                      <p>发送前若模型或接口地址有变，保留草稿并提示核对。重新登录时拦截旧的对话保存请求。</p>
+                    </div>
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.5</h3>
+                        <time datetime="2027-01-01">2027-01-01</time>
+                      </div>
+                      <p>保存和交卷前重新核对题目。题目有变时停止处理，重新接管后不再沿用旧解析。</p>
+                      <p>修复切换课堂时把自动提交设置写给另一门课的问题。</p>
+                      <p>首次添加附件时，即使在文件读完前输入文字并新建对话，附件也会留在原对话。</p>
+                    </div>
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.4</h3>
+                        <time datetime="2027-01-01">2027-01-01</time>
+                      </div>
+                      <p>交卷前核对失败时可手动重试，结果未确认时提示到雨课堂核对。退出前提醒检查未保存的手填答案。</p>
+                      <p>作业通知同步最新截止时间，已完成的试卷预览失败时可以重试。修改交卷方式时提示已有倒计时。</p>
+                      <p>切换模型后立即生效，同一批附件留在原对话。删除连接时显示已保存的名称。</p>
+                      <p>修复课堂图片粘贴和课件跟随问题。离开课堂后，已取消的延时答题不再阻止重启。</p>
+                      <p>对话改在后台保存，修复部分带括号的链接、图片和流式回复显示异常。</p>
+                    </div>
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.3</h3>
+                        <time datetime="2026-12-30">2026-12-30</time>
+                      </div>
+                      <p>修复作业重复处理和部分填空题漏字的问题。登录时已有的作业不自动接管。</p>
+                      <p>自动签到按发送前的设置执行，修复切换账号后进班、退班按钮失效的问题。</p>
+                      <p>改进账号间的登录信息和 API 连接隔离。删除模型后，关联任务停止自动提交。</p>
+                      <p>改进 AI 问答草稿恢复和联网搜索，修复收到图片后无法继续提问的问题。</p>
+                      <p>修复更新提示遗漏和设置保存失败后仍然生效的问题，优化小窗口下的显示。</p>
+                    </div>
+                    <div class="release-entry">
+                      <div class="release-heading">
+                        <h3>1.1.2</h3>
+                        <time datetime="2026-12-29">2026-12-29</time>
+                      </div>
+                      <p>统一设置页的行高和按钮间距，修正卡片底部留白过大的问题。</p>
+                      <p>手动检查更新时，若没有新版本，只在设置中显示检查结果。</p>
+                    </div>
                     <div class="release-entry">
                       <div class="release-heading">
                         <h3>1.1.1</h3>
@@ -1024,10 +1082,25 @@
         </ol>
       </div>
     </dialog>
+    <dialog
+      id="connection-draft-dialog"
+      aria-labelledby="connection-draft-title"
+      aria-describedby="connection-draft-note"
+    >
+      <div class="dialog-body">
+        <h2 id="connection-draft-title">放弃未保存的修改？</h2>
+        <p id="connection-draft-note">继续后，刚填写的连接信息将丢失。</p>
+        <div class="dialog-actions">
+          <button id="connection-draft-confirm" class="secondary" type="button">放弃修改</button>
+          <button id="connection-draft-back" class="primary" type="button" autofocus>继续编辑</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="connection-delete-dialog" aria-labelledby="connection-delete-title">
       <div class="dialog-body">
         <h2 id="connection-delete-title">删除连接？</h2>
         <p id="connection-delete-name"></p>
+        <p id="connection-delete-draft" class="small" hidden>删除后，未保存的修改也会丢弃。</p>
         <div class="dialog-actions">
           <button id="connection-delete-cancel" class="secondary" type="button">取消</button
           ><button id="connection-delete-confirm" class="primary" type="button">删除</button>
@@ -1147,7 +1220,7 @@
         </div>
       </div>
     </dialog>
-    <dialog id="login-dialog" aria-labelledby="login-title">
+    <dialog id="login-dialog" aria-labelledby="login-title" aria-describedby="login-storage-hint">
       <div class="dialog-body">
         <div class="login-header">
           <h2 id="login-title">扫码登录</h2>
@@ -1164,6 +1237,7 @@
             </select>
           </div>
           <section class="login-panel">
+            <p id="login-storage-hint" class="small" hidden></p>
             <div id="qr-box" class="qr-box">
               <img id="qr-image" class="hidden" alt="雨课堂登录二维码" /><span id="qr-placeholder">正在获取二维码…</span
               ><button id="qr-refresh" class="qr-refresh hidden" aria-label="刷新二维码" title="刷新二维码">
@@ -1369,8 +1443,8 @@
     <script src="/ui-motion.js"></script>
     <script src="/course-pins.js"></script>
     <script src="/checkin-schedule.js"></script>
-    <script src="/katex.min.js"></script>
-    <script src="/purify.min.js"></script>
+    <script vite-ignore src="/katex.min.js"></script>
+    <script vite-ignore src="/purify.min.js"></script>
     <script src="/chat-view.js"></script>
     <script src="/chat-progress.js"></script>
     <script src="/chat-files.js"></script>

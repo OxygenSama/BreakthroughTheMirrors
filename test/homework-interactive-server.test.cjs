@@ -3,7 +3,7 @@ const { EventEmitter } = require("node:events")
 const test = require("node:test")
 const { createServer } = require("../server.cjs")
 
-test("type 9 homework adopts an external quiz and verifies one explicit submission over HTTP", async (t) => {
+async function submitQuiz(t, { editOnSave = false, editOnReadback = false } = {}) {
   const platform = new EventEmitter()
   platform.profile = { id: "7", userId: "7" }
   platform.epoch = 0
@@ -14,6 +14,7 @@ test("type 9 homework adopts an external quiz and verifies one explicit submissi
 
   const calls = []
   let quizStatus = 1
+  let readsAfterSave = 0
   const cached = { 1: "A" }
   const slides = [1, 2].map(id => ({
     Problem: {
@@ -103,10 +104,14 @@ test("type 9 homework adopts an external quiz and verifies one explicit submissi
       case "get_result_cache":
         assert.equal(method, "GET")
         call.cache = { ...cached }
+        if (editOnReadback && cached[2] && ++readsAfterSave === 2)
+          slides[1].Problem.Body = "交卷前回读期间更新的题干"
         return respond(call.cache)
       case "cache_each_result":
         assert.equal(method, "POST")
         for (const { problemID, result } of data.results) cached[problemID] = result
+        if (editOnSave)
+          slides[1].Problem.Bullets[1].Content = "保存后更改的选项"
         return respond({})
       case "entire_quiz_submit":
         assert.equal(method, "POST")
@@ -224,10 +229,40 @@ test("type 9 homework adopts an external quiz and verifies one explicit submissi
     revision,
     entries,
   }
+  const beforeSubmit = calls.length
   const submitted = await request("/submit", confirmed)
+  if (editOnSave || editOnReadback) {
+    assert.equal(submitted.status, 400)
+    assert.match(submitted.data.error, /试卷内容已变化/)
+    const latest = await request("/jobs?local=1")
+    const job = latest.data.jobs.find(j => j.id === item.id)
+    assert.equal(job.canResume, true)
+    assert.equal(job.savedVerified, false)
+    assert.equal(job.paperRevision, undefined)
+    assert.equal((await request("/submit", confirmed)).status, 400)
+    assert.deepEqual(writes().map(call => call.action), ["cache_each_result"])
+    return
+  }
   assert.equal(submitted.status, 200, submitted.data.error)
   assert.equal(submitted.data.job.status, "submitted")
   assert.equal(submitted.data.job.savedVerified, true)
+  const preflight = [
+    "user_quiz_status",
+    "quiz_info",
+    "shapes",
+    "refresh_left_time",
+    "get_result_cache",
+  ]
+  assert.deepEqual(calls.slice(beforeSubmit).map(call => call.action), [
+    ...preflight,
+    "cache_each_result",
+    "get_result_cache",
+    ...preflight,
+    ...preflight,
+    "entire_quiz_submit",
+    "user_quiz_status",
+    "quiz_info",
+  ])
   assert.equal((await request("/submit", confirmed)).status, 400)
 
   const [save, submit] = writes()
@@ -258,4 +293,12 @@ test("type 9 homework adopts an external quiz and verifies one explicit submissi
       .slice(calls.indexOf(submit) + 1)
       .some(call => call.action === "user_quiz_status" && call.receipt === 2),
   )
-})
+}
+
+test("type 9 homework adopts an external quiz and verifies one explicit submission over HTTP", t => submitQuiz(t))
+
+test("type 9 quiz edits between saving and submission stop the HTTP hand-in and invalidate the revision", t =>
+  submitQuiz(t, { editOnSave: true }))
+
+test("type 9 quiz edits during the first pre-submit readback block the final write", t =>
+  submitQuiz(t, { editOnReadback: true }))

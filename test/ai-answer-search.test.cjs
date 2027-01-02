@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict")
 const test = require("node:test")
 const { AI } = require("../lib/ai.cjs")
+const { fillQuestion } = require("../public/classroom-questions.js")
 
 const question = {
   type: 1,
@@ -76,6 +77,44 @@ test("an incomplete image fails instead of filling blanks from another source", 
     /未能从图片完整转录 7 项答案/,
   )
   assert.equal(requests, 1)
+})
+
+test("classroom blanks recognize inline markers without consuming numbers in the question", () => {
+  const comparison = fillQuestion({ body: "试比较 2025 [空1] 2026。" })
+  assert.equal(comparison.intro, "试比较 2025")
+  assert.equal(comparison.parts[0].content, "2026。")
+  const equation = fillQuestion({ body: "1 [空1] 2 [空2] 3" })
+  assert.equal(equation.intro, "1")
+  assert.equal(equation.parts[0].content, "2")
+  const options = fillQuestion({ body: "[空1] A. 1 B. 2 [空2] A. 3 B. 4" })
+  assert.deepEqual(options.parts[0].choices, ["1", "2"])
+  const body = "甲是[空1]，乙是[空2]。"
+  const inline = fillQuestion({ body })
+  assert.equal(inline.blanks, 2)
+  assert.equal(inline.intro, "甲是")
+  assert.deepEqual(inline.parts.map(part => part.content), ["，乙是", "。"])
+  assert.equal(fillQuestion({ body, blankCount: 3 }).blanks, 3)
+})
+
+test("numbered classroom blanks keep separate option groups of different lengths", () => {
+  const gap = " ".repeat(128)
+  const result = fillQuestion({
+    body: [
+      "1 [Blank 1] A Red. B Green. C Blue. D Black.",
+      `2 [Blank 2] A. 甲${gap}B. 乙${gap}C. 丙`,
+      "3 [Blank 3] A、壹 B、贰 C、叁 D、肆 E 伍",
+      "4 [Blank 4] A single sentence.",
+    ].join(" "),
+  })
+  assert.equal(result.intro, "")
+  assert.equal(result.blanks, 4)
+  assert.deepEqual(result.parts.map(part => part.choices), [
+    ["Red.", "Green.", "Blue.", "Black."],
+    ["甲", "乙", "丙"],
+    ["壹", "贰", "叁", "肆", "伍"],
+    undefined,
+  ])
+  assert.equal(result.parts[3].content, "A single sentence.")
 })
 
 test("classroom matching blanks use the original case of labels in the slide image", async () => {

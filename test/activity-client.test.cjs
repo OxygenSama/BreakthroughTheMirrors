@@ -19,6 +19,7 @@ function fixture({ restricted = false, missingText = false } = {}) {
     profile: { id: "7", userId: "7" },
     epoch: 0,
     async request(route, options = {}) {
+      options.beforeSend?.()
       if (route.startsWith("/edu_admin/")) {
         return {
           body: {
@@ -164,6 +165,8 @@ test("quiz access restrictions prevent the start transaction", async () => {
 test("quiz answer caching is read back before final submission", async () => {
   const f = fixture()
   const c = new QuizClient(f.p, item)
+  const requestedAt = []
+  c.onSubmitRequested = () => requestedAt.push(f.posts.length)
   await c.start()
   const paper = await c.prepare()
   assert.equal(paper.questions[0].options[0].key, "A")
@@ -176,6 +179,7 @@ test("quiz answer caching is read back before final submission", async () => {
   await c.saveAnswers(results)
   assert.equal((await c.saveAnswers(results)).verifiedAnswers, 1)
   assert.deepEqual(await c.submitSaved(results), { confirmed: true })
+  assert.deepEqual(requestedAt, [2])
   assert.deepEqual(
     f.posts.map(p => p.action),
     ["start_quiz", "cache_each_result", "entire_quiz_submit"],
@@ -184,6 +188,7 @@ test("quiz answer caching is read back before final submission", async () => {
 test("quiz conflicting answers and unconfirmed saves block final submission", async () => {
   const f = fixture()
   const c = new QuizClient(f.p, item)
+  c.onSubmitRequested = () => assert.fail("unexpected submit")
   await c.start()
   await c.prepare()
   const results = [
@@ -258,6 +263,26 @@ test("ordinary exercises with empty answer containers are not misclassified as a
   }
   const c = new ExerciseClient(f.p, { ...item, type: 6 })
   assert.equal((await c.cover()).result.status, 0)
+})
+test("a quiz does not open if writing the local start marker consumes the remaining time", async (t) => {
+  let clock = 2e12
+  const f = fixture()
+  const deadline = clock + 100
+  const runner = createHomeworkRunner({
+    getPlatform: () => f.p,
+    getSettings: () => ({}),
+    now: () => clock,
+    persist(rows) {
+      if (rows[0]?.startRequestSent)
+        clock = deadline
+    },
+  })
+  t.after(() => runner.close())
+  const job = await runner.requestStart({ ...item, deadline }, { interactive: true, useAI: false })
+  assert.equal(clock, deadline)
+  assert.match(job.message, /已截止/)
+  assert.equal(job.startUnconfirmed, false)
+  assert.deepEqual(f.posts, [])
 })
 test("quiz runner generates, verifies a saved answer and submits at the configured time", async (t) => {
   let clock = 1000000

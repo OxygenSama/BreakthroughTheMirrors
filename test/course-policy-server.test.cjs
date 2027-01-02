@@ -67,8 +67,8 @@ async function fixture(t, type = 1) {
     get calls() {
       return calls
     },
-    post: async (data) => {
-      const r = await fetch(`${origin}/api/ai/solve`, {
+    post: async (data, route = "solve") => {
+      const r = await fetch(`${origin}/api/ai/${route}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Local-Token": boot.token },
         body: JSON.stringify({
@@ -265,6 +265,28 @@ test("classroom submission waits for the course delay and rechecks its setting a
   t.mock.timers.tick(1)
   assert.equal(f.submissions, 1)
   assert.equal(f.calls, 2)
+})
+
+test("deleting the model cancels a queued classroom submission even if another model is available", async (t) => {
+  const f = await fixture(t)
+  const { body } = await f.post({ model: "other", url: "https://other.invalid" }, "config")
+  const chosen = await f.post({ model: "chosen", url: "https://chosen.invalid" }, "config")
+  assert.ok(body.activeId && chosen.body.activeId)
+  f.setSettings({
+    automation: true,
+    courseAIPolicies: {
+      7: {
+        42: { generate: "on", submit: "1min" },
+      },
+    },
+  })
+  t.mock.timers.enable({
+    apis: ["setTimeout"],
+  })
+  assert.equal((await f.post({ submit: true })).status, 200)
+  assert.equal((await f.post({ id: chosen.body.activeId }, "delete")).body.activeId, body.activeId)
+  t.mock.timers.tick(60000)
+  assert.equal(f.submissions, 0)
 })
 
 test("classroom automation dispatches the per-course model and model changes prevent delayed submission", async (t) => {

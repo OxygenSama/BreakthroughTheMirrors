@@ -6,7 +6,7 @@ const { setImmediate: tick } = require("node:timers/promises")
 const { createQuitGuard } = require("../electron/quit-guard.cjs")
 const { createRestart } = require("../electron/restart.cjs")
 
-function fixture({ save, confirm = () => false, timeoutMs } = {}) {
+function fixture({ save, confirm = () => false, flush, timeoutMs } = {}) {
   const events = []
   const window = {
     isDestroyed: () => false,
@@ -26,16 +26,17 @@ function fixture({ save, confirm = () => false, timeoutMs } = {}) {
   }
   const guard = createQuitGuard({
     getWindow: () => window,
+    flush,
     timeoutMs,
     quit() {
       events.push("quit")
       if (guard.beforeQuit(event))
         events.push("stop-service")
     },
-    confirmDiscard(target) {
+    confirmDiscard(target, result) {
       assert.equal(target, window)
       events.push("confirm")
-      return confirm()
+      return confirm(result)
     },
   })
   const restart = createRestart({
@@ -118,6 +119,38 @@ test("a failed or unacknowledged save asks once, and returning lets the next exi
       "quit",
       "stop-service",
     ])
+  }
+})
+
+test("an unsaved local record keeps the service open even after a successful draft save", async () => {
+  for (const failure of [
+    () => false,
+    () => { throw new Error("file is locked") },
+    async () => { throw new Error("write failed") },
+  ]) {
+    let locked = true
+    const prompts = []
+    const f = fixture({
+      save: () => true,
+      flush: () => locked
+        ? failure()
+        : true,
+      confirm(result) {
+        prompts.push(result)
+        return false
+      },
+    })
+    f.close()
+    await tick()
+    assert.deepEqual(prompts, [
+      { rendererSaved: true, recordsSaved: false },
+    ])
+    assert.ok(!f.events.includes("quit"))
+    locked = false
+    f.close()
+    await tick()
+    assert.deepEqual(f.events.slice(-2), ["quit", "stop-service"])
+    assert.equal(prompts.length, 1)
   }
 })
 

@@ -405,6 +405,8 @@ test("a task pins its default model and cannot fall back after that model is del
       configured: id => id !== first || firstExists,
       onModel: id => models.push(id),
     })
+    // This paper is new. The first list after login is never eligible for automation.
+    f.runner.observe({ items: [] })
     await f.runner.requestStart(f.item, { automatic: true })
     active = second
     firstExists = !remove

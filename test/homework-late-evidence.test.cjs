@@ -23,6 +23,7 @@ async function setup(
   type,
   {
     autoStart = "on",
+    submit = "off",
     dated = "",
     publishedAt = beforeLogin,
     failFirstLeaf = false,
@@ -30,6 +31,8 @@ async function setup(
     startedOnLeaf = false,
     lostStart,
     quizStatus = {},
+    pause,
+    storage = {},
   } = {},
 ) {
   let clock = login
@@ -37,6 +40,8 @@ async function setup(
   let status = 0
   let classroom = classroomAtLogin
   let failNextCover = false
+  let leafRead
+  let completedOnLeaf = false
   let saved = []
   let dateRead = false
   const writes = []
@@ -90,6 +95,12 @@ async function setup(
               ]
             : [])
         case "/mooc-api/v1/lms/learn/leaf_info/42/2/":
+          if (leafRead) {
+            const gate = leafRead
+            leafRead = null
+            gate.reached?.()
+            await gate.promise
+          }
           if (failFirstLeaf) {
             failFirstLeaf = false
             throw new Error("Transient leaf failure")
@@ -97,6 +108,7 @@ async function setup(
           return reply({
             content_info: { leaf_type_id: 99 },
             ...publication("leaf"),
+            is_completed: completedOnLeaf,
             ...(startedOnLeaf
               ? { is_started: true }
               : {}),
@@ -139,6 +151,10 @@ async function setup(
   }
   async function fetcher(url, { method, body }) {
     const path = url.pathname
+    if (pause?.path === path) {
+      pause.reached.resolve()
+      await pause.resume.promise
+    }
     if (method === "POST")
       writes.push(path)
     const reply = data => Response.json({ errcode: 0, data })
@@ -167,14 +183,18 @@ async function setup(
       case "/exam_room/answer_problem":
         saved = JSON.parse(body).results
         return reply({})
+      case "/exam_room/submit_paper":
+        status = 2
+        return reply({})
       default:
         return unknown(path)
     }
   }
   const homework = createHomeworkService()
-  const policy = { autoStart, generate: "on", submit: "off" }
+  const policy = { autoStart, generate: "on", submit }
   const runner = createHomeworkRunner({
     homework,
+    ...storage,
     getPlatform: () => platform,
     now: () => clock,
     getSettings: () => ({
@@ -216,6 +236,24 @@ async function setup(
     runner,
     writes,
     scan,
+    homework,
+    platform,
+    listLeaf(value) {
+      listed = value
+    },
+    status(value) {
+      status = value
+    },
+    reportProgress(value) {
+      startedOnLeaf = value === 1
+      completedOnLeaf = value === 2
+    },
+    lookup: id => homework.findItem(platform, id),
+    holdLeaf(reached) {
+      const gate = Promise.withResolvers()
+      leafRead = { promise: gate.promise, reached }
+      return gate.resolve
+    },
     supplyDate(source) {
       dated = source
     },
@@ -380,6 +418,338 @@ test("an explicit manual start clears the delay even if the exam later uses a cl
   assert.deepEqual(f.writes, ["/v/exam/gen_token", "/exam_room/start_paper"])
   assert.equal(scheduledAfterStart, false)
   assert.equal(f.runner.hasScheduledStart(), false)
+})
+
+test("a preview confirming activity prevents a delayed start even after the list regresses", async (t) => {
+  for (const status of [1, 2]) {
+    const f = await setup(t, 5, { autoStart: "2" })
+    const { item } = await f.scan()
+    assert.ok(f.runner.hasScheduledStart())
+    f.status(status)
+    const preview = await f.runner.preview(item)
+    assert.equal(preview.status, status === 1
+      ? "in-progress"
+      : "submitted")
+    f.status(0)
+    await f.scan(120001)
+    await f.runner.pump()
+    assert.deepEqual(f.writes, [])
+    assert.equal(f.runner.hasScheduledStart(), false)
+  }
+})
+
+test("a new exam route keeps the original timer unless it reveals a pre-login publication", async (t) => {
+  for (const old of [true, false]) {
+    const f = await setup(t, 5, { submit: "2min" })
+    const { item } = await f.scan()
+    await f.runner.pump()
+    assert.equal(f.runner.status()[0].status, "waiting")
+    f.showAlias()
+    f.status(1)
+    if (old)
+      f.supplyDate("leaf")
+    const merged = await f.scan(10000)
+    assert.equal((await f.lookup(item.id)).id, merged.item.id)
+    if (!old)
+      await assert.rejects(f.runner.adopt(merged.item), /处理/)
+    await f.scan(120000)
+    await f.runner.pump()
+    assert.equal(f.writes.filter(entry => entry === "/exam_room/submit_paper").length, old ? 0 : 1)
+    assert.equal(f.runner.status().length, 1)
+  }
+})
+
+test("a due submission waits for a concurrent list refresh and only submits a new paper once", async (t) => {
+  for (const old of [true, false]) {
+    const f = await setup(t, 5, { submit: "2min" })
+    await f.scan()
+    await f.runner.pump()
+    if (old)
+      f.supplyDate("leaf")
+    const release = f.holdLeaf()
+    const manualRefresh = f.scan(120001)
+    const due = f.runner.pump()
+    await f.runner.pump()
+    assert.ok(!f.writes.includes("/exam_room/submit_paper"))
+    release()
+    await Promise.all([manualRefresh, due])
+    await f.runner.pump()
+    assert.equal(f.writes.filter(path => path === "/exam_room/submit_paper").length, old ? 0 : 1)
+  }
+})
+
+test("a slower scan cannot put a removed paper back or treat the login batch as new", async (t) => {
+  for (const scenario of ["login", "relisted during login", "later refresh"]) {
+    const firstScan = scenario !== "later refresh"
+    const f = await setup(t, 5)
+    const { runner, homework, platform } = f
+    const reached = Promise.withResolvers()
+    const release = f.holdLeaf(reached.resolve)
+    if (firstScan)
+      platform.epoch++
+    const earlier = firstScan
+      ? runner.pump()
+      : f.scan()
+    await reached.promise
+    // A different classroom exam invalidates the cache during the leaf read.
+    await homework.observeExam(platform, "https://changjiang.yuketang.cn/v2/web/exam/42/98")
+    f.listLeaf(false)
+    let newer = await homework.scan(platform, { force: true })
+    if (scenario === "relisted during login") {
+      f.listLeaf(true)
+      newer = await homework.scan(platform, { force: true })
+    }
+    release()
+    await earlier
+    assert.equal(await homework.scan(platform), newer)
+    assert.equal(runner.hasScheduledStart(), false)
+    await runner.pump()
+    assert.deepEqual(f.writes, [])
+
+    f.listLeaf(true)
+    const restored = await homework.scan(platform, { force: true })
+    assert.equal(runner.observe(restored).includes("42:2"), firstScan)
+    await runner.pump()
+    assert.equal(f.writes.filter(path => path === "/exam_room/start_paper").length, firstScan ? 0 : 1)
+  }
+})
+
+test("an older scan can still supply the pre-login date missing from a newer classroom route", async (t) => {
+  const f = await setup(t, 5, { submit: "2min" })
+  await f.scan()
+  await f.runner.pump()
+  const reached = Promise.withResolvers()
+  const release = f.holdLeaf(reached.resolve)
+  const earlier = f.scan()
+  await reached.promise
+  await f.homework.observeExam(f.platform, "https://changjiang.yuketang.cn/v2/web/exam/42/99")
+  f.showAlias()
+  f.status(1)
+  f.listLeaf(false)
+  const newer = await f.scan(120001)
+  assert.deepEqual(newer.existing, [])
+  const due = f.runner.pump()
+  f.supplyDate("leaf")
+  release()
+  await Promise.all([earlier, due])
+  await f.runner.pump()
+  assert.equal(f.runner.status()[0].status, "saved")
+  assert.ok(!f.writes.includes("/exam_room/submit_paper"))
+})
+
+test("restoring the same profile without advancing the epoch discards reads from the old login", async (t) => {
+  const f = await setup(t, 5)
+  const reached = Promise.withResolvers()
+  const release = f.holdLeaf(reached.resolve)
+  const earlier = f.scan()
+  await reached.promise
+  f.platform.profile = null
+  f.runner.syncSession()
+  f.platform.profile = { id: "7" }
+  f.listLeaf(false)
+  await f.runner.pump()
+  release()
+  await assert.rejects(earlier, { code: 409 })
+  await f.runner.pump()
+  assert.deepEqual(f.writes, [])
+  f.listLeaf(true)
+  await f.scan()
+  await f.runner.pump()
+  assert.equal(f.writes.filter(path => path === "/exam_room/start_paper").length, 1)
+})
+
+test("a cached list respects the pre-login date established by a later preview", async (t) => {
+  const f = await setup(t, 6, { autoStart: "2" })
+  const { item } = await f.scan()
+  f.supplyDate("leaf")
+  await f.runner.preview(item)
+  const cached = await f.homework.scan(f.platform)
+  assert.deepEqual(f.runner.observe(cached), [item.id])
+  assert.equal(f.runner.hasScheduledStart(), false)
+  assert.deepEqual(f.writes, [])
+})
+
+test("a refresh started mid-request can still prevent the next automatic action", async (t) => {
+  for (const [path, next] of [
+    ["/exam_room/entry_info", "/exam_room/start_paper"],
+    ["/exam_room/show_paper", "AI"],
+    ["/exam_room/cache_results", "/exam_room/answer_problem"],
+  ]) {
+    const pause = {
+      path,
+      reached: Promise.withResolvers(),
+      resume: Promise.withResolvers(),
+    }
+    const f = await setup(t, 5, { pause })
+    await f.scan()
+    const running = f.runner.pump()
+    await pause.reached.promise
+    const release = f.holdLeaf()
+    f.supplyDate("leaf")
+    const list = f.scan(0)
+    pause.resume.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    release()
+    await Promise.all([list, running])
+    await f.runner.pump()
+    assert.ok(!f.writes.includes(next), next)
+  }
+})
+
+test("a manual start respects newer progress while the exam entrance is still pending", async (t) => {
+  for (const progress of [0, 1, 2]) {
+    const pause = {
+      path: "/exam_room/entry_info",
+      reached: Promise.withResolvers(),
+      resume: Promise.withResolvers(),
+    }
+    const f = await setup(t, 5, { pause })
+    const { item } = await f.scan()
+    const opening = f.runner.requestStart(item, { useAI: false, interactive: true })
+    await pause.reached.promise
+    const release = f.holdLeaf()
+    f.reportProgress(progress)
+    const list = f.homework.scan(f.platform, { force: true })
+    pause.resume.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    const sentEarly = f.writes.includes("/exam_room/start_paper")
+    release()
+    const [job] = await Promise.all([opening, list])
+    assert.equal(sentEarly, false)
+    assert.equal(job.status, ["active", "external", "submitted"][progress])
+    assert.equal(f.writes.filter(path => path === "/exam_room/start_paper").length, progress ? 0 : 1)
+  }
+})
+
+test("a refresh during an adopted save prevents writing over a submission from another device", async (t) => {
+  const pause = {
+    reached: Promise.withResolvers(),
+    resume: Promise.withResolvers(),
+  }
+  const f = await setup(t, 5, { pause })
+  f.status(1)
+  const { item } = await f.scan()
+  const { paperRevision } = await f.runner.adopt(item)
+  pause.path = "/exam_room/cache_results"
+  const sending = f.runner.turnIn(item, [
+    {
+      id: "1",
+      values: ["A"],
+    },
+  ], paperRevision)
+  await pause.reached.promise
+  const release = f.holdLeaf()
+  f.reportProgress(2)
+  const list = f.homework.scan(f.platform, { force: true })
+  pause.resume.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  const [job] = await Promise.all([sending, list])
+  assert.equal(job.status, "submitted")
+  assert.ok(!f.writes.includes("/exam_room/answer_problem"))
+  assert.ok(!f.writes.includes("/exam_room/submit_paper"))
+})
+
+test("a disk failure while learning the publication date cannot release the pending answer", async (t) => {
+  const pause = {
+    path: "/exam_room/cache_results",
+    reached: Promise.withResolvers(),
+    resume: Promise.withResolvers(),
+  }
+  const changes = []
+  let writable = true
+  const persist = () => {
+    if (!writable)
+      throw new Error("disk full")
+  }
+  const f = await setup(t, 5, {
+    pause,
+    submit: "immediate",
+    storage: {
+      persist,
+      persistDiscovery: persist,
+      onStorageError: failed => changes.push(failed),
+    },
+  })
+  await f.scan()
+  const running = f.runner.pump()
+  await pause.reached.promise
+  writable = false
+  f.supplyDate("leaf")
+  try {
+    await f.scan()
+  }
+  finally {
+    pause.resume.resolve()
+  }
+  await running
+  assert.equal(f.runner.hasUnsavedProgress(), true)
+  writable = true
+  await f.scan(120000)
+  await f.runner.pump()
+  assert.deepEqual(changes, [true, false])
+  assert.equal(f.runner.hasUnsavedProgress(), false)
+  assert.ok(!f.writes.includes("/exam_room/answer_problem"))
+  assert.ok(!f.writes.includes("/exam_room/submit_paper"))
+})
+
+test("a transient file lock after confirmed submission retries only the local receipt", async (t) => {
+  let locked = true
+  let saved
+  const f = await setup(t, 5, {
+    submit: "immediate",
+    storage: {
+      persist(rows) {
+        if (locked && rows[0]?.status === "submitted") {
+          locked = false
+          throw new Error("file locked")
+        }
+        saved = structuredClone(rows)
+      },
+    },
+  })
+  await f.scan()
+  await f.runner.pump()
+  assert.equal(locked, false)
+  assert.equal(saved[0].status, "submitted")
+  assert.equal(f.runner.hasUnsavedProgress(), false)
+  await f.runner.pump()
+  assert.equal(f.writes.filter(path => path === "/exam_room/submit_paper").length, 1)
+})
+
+test("an unwritable record stops scheduled submission until the user confirms it", async (t) => {
+  let writable = true
+  const f = await setup(t, 5, {
+    submit: "2min",
+    storage: {
+      persist() {
+        if (!writable)
+          throw new Error("read-only disk")
+      },
+    },
+  })
+  const { item } = await f.scan()
+  await f.runner.pump()
+  assert.equal(f.runner.status()[0].status, "waiting")
+  writable = false
+  await f.scan(120000)
+  await f.runner.pump()
+  assert.equal(f.runner.status()[0].submissionIssue, "storage")
+  writable = true
+  await f.scan(65000)
+  await f.runner.pump()
+  assert.ok(!f.writes.includes("/exam_room/submit_paper"))
+  const { paperRevision, savedVerified } = f.runner.status()[0]
+  assert.equal(savedVerified, true)
+  await f.runner.turnIn(item, [
+    {
+      id: "1",
+      values: ["A"],
+    },
+  ], paperRevision)
+  assert.equal(f.runner.status()[0].status, "submitted")
+  assert.equal(f.writes.filter(path => path === "/exam_room/answer_problem").length, 1)
+  assert.equal(f.writes.filter(path => path === "/exam_room/submit_paper").length, 1)
 })
 
 test("choosing manual start after a failed generation attempt does not retry AI", async (t) => {

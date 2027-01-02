@@ -296,6 +296,54 @@ test("a shared manual selection survives the teacher switching back to the visib
   assert.equal(p.lesson.teacherPage, 1)
 })
 
+test("disabling follow during a teacher download keeps the visible slides", async (t) => {
+  const { p } = room(t)
+  const pending = Promise.withResolvers()
+  let follow = true
+  p.followTeacher = () => follow
+  p.fetchPresentation = () => pending.promise
+  p.handle({ op: "slidenav", pres: "B", sid: "b2" })
+  follow = false
+  pending.resolve({
+    slides: [
+      { id: "b1" },
+      { id: "b2" },
+    ],
+  })
+  await tick()
+  assert.equal(p.lesson.presentationId, "A")
+  assert.equal(p.lesson.teacherPresentationId, "B")
+  follow = true
+  await p.presentation("B")
+  assert.equal(p.lesson.presentationId, "B")
+  assert.equal(p.lesson.teacherPage, 1)
+})
+
+test("teacher events cannot replace an in-flight manual deck while follow is off", async (t) => {
+  const { p } = room(t)
+  const pending = Promise.withResolvers()
+  const reads = []
+  p.followTeacher = () => false
+  p.fetchPresentation = (_, id) => {
+    reads.push(id)
+    return pending.promise
+  }
+  const manual = p.presentation("B")
+  p.handle({ op: "presentationupdated", pres: "A", si: 2 })
+  pending.resolve({
+    slides: [
+      { id: "b1" },
+    ],
+  })
+  await manual
+  p.handle({ op: "slidenav", pres: "C", si: 3 })
+  await tick()
+  assert.deepEqual(reads, ["B"])
+  assert.equal(p.lesson.presentationId, "B")
+  assert.equal(p.lesson.teacherPresentationId, "C")
+  assert.equal(p.lesson.teacherPage, 2)
+})
+
 test("an explicit deck update replaces an older shared read without letting it overwrite the new slides", async (t) => {
   const { p } = room(t)
   const reads = []

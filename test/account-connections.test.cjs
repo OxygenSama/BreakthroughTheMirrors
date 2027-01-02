@@ -135,6 +135,52 @@ test("legacy connections migrate only to their recorded owner and unowned archiv
   assert.deepEqual(unknown.export().legacy.config, legacy)
 })
 
+test("switching accounts before migration cannot transfer an old connection after restart", () => {
+  for (const previous of ["7", null]) {
+    let profile = previous
+    let archived = { url: "https://old.example/v1", model: "old", key: "test-only" }
+    let deny = true
+    function login(id) {
+      const platform = Object.assign(new EventEmitter(), {
+        profile: { id },
+        cookie: () => "sessionid=synthetic",
+        publicLesson: () => null,
+        logout: () => {},
+      })
+      const service = createServer({
+        platform,
+        aiConfig: archived,
+        aiOwnerId: profile,
+        savedSession: {
+          profile: { id: profile ?? "8" },
+        },
+        onSession: (value) => { profile = value.profile.id },
+        onAIConfig: (value) => {
+          if (deny)
+            throw new Error("disk unavailable")
+          archived = structuredClone(value)
+        },
+      })
+      platform.emit("session")
+      const result = service.state().ai
+      service.server.emit("close")
+      return result
+    }
+    assert.equal(login("8").configured, false)
+    assert.equal(profile, previous)
+    deny = false
+    assert.equal(login("8").configured, false)
+    assert.equal(profile, "8")
+    assert.equal(login("8").configured, false)
+    const original = login("7")
+    assert.equal(original.configured, !!previous)
+    if (previous) {
+      assert.ok(original.activeId)
+      assert.equal(login("7").activeId, original.activeId)
+    }
+  }
+})
+
 async function storedConnections(t) {
   const { Platform } = require("../lib/platform.cjs")
   const platform = new Platform({

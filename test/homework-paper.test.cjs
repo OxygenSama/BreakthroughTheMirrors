@@ -68,7 +68,9 @@ function paperViewFixture() {
           attributes.set(name, "")
         else attributes.delete(name)
       },
-      addEventListener() {},
+      addEventListener(type, listener) {
+        this[`on${type}`] = listener
+      },
       querySelector() {
         return null
       },
@@ -126,6 +128,43 @@ function paperViewFixture() {
       ]),
   }
 }
+
+test("manual answers survive closing details until discarded or verified for the same account and revision", () => {
+  const { view, $ } = paperViewFixture()
+  const paper = {
+    questions: [multiple],
+    editable: true,
+    paperRevision: "r1",
+  }
+  const toggle = () => $("#homework-preview-question").onclick({
+    target: {
+      closest: () => ({
+        dataset: { option: "0" },
+      }),
+    },
+  })
+  view.open("a:1")
+  view.render(paper)
+  assert.equal(view.hasUnsaved(), false)
+  toggle()
+  assert.equal(view.hasUnsaved(), true)
+  toggle()
+  assert.equal(view.hasUnsaved(), false)
+  toggle()
+  view.open("a:2")
+  view.markSaved("a:1", "r2")
+  view.markSaved("b:1", "r1")
+  assert.equal(view.hasUnsaved(), true)
+  view.open("a:1")
+  view.render(paper)
+  assert.equal(view.entries()[0].values[0], "A")
+  view.markSaved("a:1", "r1")
+  assert.equal(view.hasUnsaved(), false)
+  view.render(paper)
+  toggle()
+  view.clear()
+  assert.equal(view.hasUnsaved(), false)
+})
 
 test("paging updates the compact position and shows the multiple-choice hint independently", () => {
   const { view, $ } = paperViewFixture()
@@ -189,7 +228,7 @@ test("narrowing the question strip reveals the current number without changing p
 test("homework details keep the question total out of the title and place paging after the numbered strip", () => {
   const markup = readFileSync(join(__dirname, "../public/index.html"), "utf8")
   const details = markup.match(
-    /<dialog\b[^>]*\bid="homework-plan-dialog"[^>]*>[\s\S]*?<\/dialog>/,
+    /<dialog\s[^>]*\bid="homework-plan-dialog"[^>]*>[\s\S]*?<\/dialog>/,
   )?.[0]
   assert.ok(details)
   assert.match(details, /\bid="homework-plan-name"/)
@@ -197,7 +236,7 @@ test("homework details keep the question total out of the title and place paging
   assert.match(details, /\bid="homework-preview-kind"[^>]*>多选</)
 
   assert.match(details, /id="homework-preview-index"><\/span>\s*<span id="homework-preview-state"/)
-  const nav = details.match(/<nav\b[^>]*\bid="homework-preview-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0]
+  const nav = details.match(/<nav\s[^>]*\bid="homework-preview-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0]
   assert.ok(nav)
   const controls = [
     ...nav.matchAll(

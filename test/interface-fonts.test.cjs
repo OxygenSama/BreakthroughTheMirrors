@@ -37,7 +37,7 @@ test("the UI uses native Apple selection first and bundles licensed variable tex
   const cssFiles = rules.map((rule) => {
     if (rule.includes("Source Han Sans CN")) {
       const chat = rule.includes("\"Source Han Sans CN Chat\"")
-      const range = rule.match(/font-weight:\s*([\d ]+);/)[1]
+      const range = rule.match(/font-weight:\s*(\d+ \d+);/)[1]
       const axis = Number(rule.match(/font-variation-settings:\s*"wght" (\d+);/)[1])
       weights.set(`${chat ? "chat" : "ui"} ${range}`, axis)
       assert.match(rule, /size-adjust:\s*98%;/)

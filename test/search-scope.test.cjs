@@ -48,9 +48,39 @@ test("a source directive applies to domains, not dotted names, files or unrelate
     "只用 report.pdf 和 data.json",
     "翻译 docs.alpha.example 上的文字",
     "仅根据 README.md",
+    "请比较以下网站：alpha.example 和 beta.example",
+    "请只翻译以下网站：alpha.example 上的标题",
+    "Read about the following websites: alpha.example and beta.example",
   ]) {
     assert.equal(searchScope(text), null, text)
   }
+})
+
+test("quoted source lists retain every requested site up to the next instruction", () => {
+  for (const text of [
+    "请仅使用以下网站：\n“alpha.example”和“beta.example”。对比其他资料的说法。",
+    "只查“alpha.example”和“beta.example”，无需比较 mirror.example",
+    "Please only use \"alpha.example\" and \"beta.example\".",
+  ]) {
+    const constraint = searchScope(text)
+    assert.deepEqual(constraint?.domains, ["alpha.example", "beta.example"], text)
+    assert.equal(
+      scopedQuery("site:mirror.example moon data", constraint),
+      "site:alpha.example OR site:beta.example moon data",
+    )
+  }
+})
+
+test("line wrapping preserves composition and release date intent without hiding explicit lookups", () => {
+  for (const text of ["请写一段\n英语对话", "Write\r\na short story"])
+    assert.equal(needsChatSearch({ text }), false, text)
+  assert.equal(needsChatSearch({ text: "请写一段英语对话\n请联网查找原文" }), true)
+  for (const text of [
+    "查 Orbit.js 3.12.4 的发布\n日期",
+    "When was Orbit.js 3.12.4\nreleased?",
+    "Orbit.js 3.12.4 release\ndate",
+  ])
+    assert.equal(searchScope(text)?.releaseDate, true, text)
 })
 
 test("version, topic, and real host boundaries hold before ranking and when building citations", () => {

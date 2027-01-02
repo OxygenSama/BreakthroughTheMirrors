@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict")
 const path = require("node:path")
-const { app, BrowserWindow, ipcMain } = require("electron")
+const { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, nativeImage } = require("electron")
 const { createUpdateStore } = require("../../lib/update-store.cjs")
 
 app.disableHardwareAcceleration()
@@ -19,6 +19,32 @@ app
     assert.equal(require(source("package.json")).version, boot.version)
     assert.equal(require(source("lib/runtime.cjs")).base, app.getAppPath())
     assert(require(source("electron/slide-export.cjs")).exportSlides)
+    // Exercise the runtime's Blob and NativeImage conversions without opening
+    // the system clipboard or touching the user's chat directory.
+    assert.equal(typeof clipboard.read, "function")
+    const png = nativeImage.createFromPath(source("electron/app.ico")).toPNG()
+    const item = new ClipboardItem({
+      "image/png": new Blob([png], { type: "image/png" }),
+    })
+    const images = require(source("electron/chat-clipboard.cjs")).createChatClipboard({
+      clipboard: {
+        read: async () => [item],
+      },
+      nativeImage,
+    })
+    const pasted = await images.readClassroomImage()
+    assert.equal(nativeImage.createFromBuffer(Buffer.from(pasted)).isEmpty(), false)
+    const chats = require(source("lib/chat-history.cjs")).desktopChatHistory({
+      directory: path.join(app.getPath("userData"), "test-chats"),
+      vault: {
+        save() {},
+      },
+    })
+    const threads = [
+      { id: "demo", title: "合成对话", messages: [] },
+    ]
+    assert.deepEqual(await chats.save("local", threads), { saved: true })
+    assert.deepEqual(await chats.load("local"), threads)
     const service = require(source("server.cjs")).createServer({ port: 0 })
     const origin = await service.start()
     ipcMain.on("runtime-info", (event) => {

@@ -3,6 +3,7 @@ const test = require("node:test")
 const { ExamClient } = require("../lib/exam-client.cjs")
 const { createHomeworkRunner } = require("../lib/homework-runner.cjs")
 const { createRequestGate } = require("../lib/request-gate.cjs")
+const { canRestart } = require("../lib/restart-guard.cjs")
 
 const startTime = 2_000_000_000_000
 const modelId = "00000000-0000-4000-8000-000000000027"
@@ -41,6 +42,9 @@ function fixture(
     manualOpenFails = false,
     configured = true,
     sharedSession = true,
+    initial,
+    persist,
+    onProgress,
   } = {},
 ) {
   const state = {
@@ -77,6 +81,15 @@ function fixture(
     cookies: new Map(),
     requestGate: createRequestGate({ intervalMs: 0 }),
     async request(path, options) {
+      if (path.startsWith("/mooc-api/v1/lms/learn/leaf_info/42/11/")) {
+        return {
+          body: {
+            data: {
+              content_info: { leaf_type_id: state.leafNumber ?? 93 },
+            },
+          },
+        }
+      }
       if (path.startsWith("/v/exam/cover?")) {
         state.events.push("cover")
         return {
@@ -109,11 +122,13 @@ function fixture(
         case "/exam_room/entry_info":
           return response({})
         case "/exam_room/refresh_time":
+          state.events.push("timing")
           state.beforeTiming?.()
           return response({ has_limit: true, time_left: 600 })
         case "/exam_room/show_paper":
           state.events.push("paper")
-          return response({ problems: questions })
+          await state.beforePaper?.()
+          return response({ problems: state.questions || questions })
         case "/exam_room/cache_results":
           state.events.push("readback")
           state.beforeReadback?.()
@@ -154,9 +169,13 @@ function fixture(
   }
   const runner = createHomeworkRunner({
     getPlatform: () => platform,
+    initial,
+    persist,
+    onProgress,
     now: () => state.now,
     homework: {
       scan: async () => ({ items: [] }),
+      pendingScan: () => state.pendingScan?.(),
     },
     getSettings: () => ({
       homeworkCoursePolicies: {
@@ -218,6 +237,194 @@ test("preview of a pending exam reads its cover without logging in or starting",
   assert.deepEqual(state.events, ["cover"])
   assert.deepEqual(state.writes, [])
   assert.deepEqual(runner.status(), [])
+})
+
+test("a lost receipt blocks a second hand-in from either exam route after re-login", async (t) => {
+  for (const leafFirst of [false, true]) {
+    const { runner, item, platform, state } = fixture(t, { confirmed: false })
+    const exam = { ...item, id: "42:exam:93" }
+    const leaf = {
+      type: 5,
+      courseId: "42",
+      id: "42:11",
+      leafId: "11",
+      skuId: "33",
+      status: "in-progress",
+    }
+    const [first, next] = leafFirst
+      ? [leaf, exam]
+      : [exam, leaf]
+    const job = await runner.adopt(first)
+    await assert.rejects(runner.turnIn(first, entries(), job.paperRevision), /核对/)
+    platform.epoch++
+    runner.syncSession()
+    await assert.rejects(runner.adopt(next), /重复交卷/)
+    assert.equal(state.writes.filter(entry => entry.kind === "submit").length, 1)
+    assert.equal(runner.status().length, 1)
+  }
+})
+
+const courseExam = {
+  type: 5,
+  courseId: "42",
+  id: "42:11",
+  leafId: "11",
+  skuId: "33",
+  resourceId: "93",
+  status: "in-progress",
+}
+const classroomExam = {
+  ...courseExam,
+  id: "42:exam:93",
+  examId: "93",
+  source: "classroom-exam",
+}
+
+test("an older duplicate job cannot hide a lost receipt after upgrade in either storage order", async (t) => {
+  const editor = {
+    owner: "7",
+    item: courseExam,
+    status: "active",
+    appStarted: true,
+    interactive: true,
+  }
+  const receipt = {
+    owner: "7",
+    item: classroomExam,
+    status: "platform",
+    submissionIssue: "uncertain",
+  }
+  for (const initial of [
+    [editor, receipt],
+    [receipt, editor],
+  ]) {
+    for (const route of [classroomExam, courseExam]) {
+      const { runner, state, platform } = fixture(t, { initial })
+      await runner.preview(route)
+      await assert.rejects(runner.adopt(route), /请勿重复交卷/)
+      await assert.rejects(runner.turnIn(route, entries(), "old"), /请勿重复交卷/)
+      platform.epoch++
+      await assert.rejects(runner.adopt(route), /请勿重复交卷/)
+      runner.observe({
+        items: [
+          { ...courseExam, completed: true },
+        ],
+      })
+      await assert.rejects(runner.adopt(classroomExam), /已结束/)
+      assert.equal(runner.status().some(job => job.submissionIssue === "uncertain"), false)
+      assert.deepEqual(state.writes, [])
+    }
+  }
+})
+
+test("an unrelated owner's or course's receipt cannot prevent a fresh adoption", async (t) => {
+  const receipt = {
+    owner: "8",
+    item: classroomExam,
+    status: "platform",
+    submissionIssue: "uncertain",
+  }
+  const { runner } = fixture(t, {
+    initial: [
+      receipt,
+      {
+        ...receipt,
+        owner: "7",
+        item: { ...classroomExam, id: "43:exam:93", courseId: "43" },
+      },
+    ],
+  })
+  assert.equal((await runner.adopt(courseExam)).status, "active")
+})
+
+test("changing a course leaf's exam number invalidates the old confirmation and permits a fresh adoption", async (t) => {
+  const { runner, state } = fixture(t)
+  const old = await runner.adopt(courseExam)
+  const replacement = { ...courseExam, resourceId: "94" }
+  state.leafNumber = 94
+  runner.observe({
+    items: [replacement],
+  })
+  assert.equal((await runner.preview(replacement)).paperRevision, undefined)
+  await assert.rejects(runner.turnIn(courseExam, entries(), old.paperRevision), /试卷已变化/)
+  await assert.rejects(runner.turnIn(replacement, entries(), old.paperRevision), /试卷已变化/)
+  const current = await runner.adopt(replacement)
+  assert.equal(current.examId, "94")
+  assert.notEqual(current.paperRevision, old.paperRevision)
+  await assert.rejects(runner.turnIn(replacement, entries(), old.paperRevision), /试卷已变化/)
+  assert.deepEqual(state.writes, [])
+  await runner.turnIn(replacement, entries(), current.paperRevision)
+  assert.deepEqual(state.writes.map(w => [w.kind, w.payload.exam_id]), [
+    ["save", "94"],
+    ["submit", "94"],
+  ])
+})
+
+test("only evidence from the original exam can resolve a lost receipt for a reused leaf", async (t) => {
+  const { runner, state, status } = fixture(t, { confirmed: false })
+  const old = await runner.adopt(courseExam)
+  await assert.rejects(runner.turnIn(courseExam, entries(), old.paperRevision), /未确认/)
+  state.leafNumber = 94
+  const completed = { ...courseExam, resourceId: "94", completed: true }
+  runner.observe({
+    items: [completed],
+  })
+  await runner.preview(completed)
+  assert.equal(status().submissionIssue, "uncertain")
+  await assert.rejects(runner.adopt(classroomExam), /请勿重复交卷/)
+  runner.observe({
+    items: [
+      { ...classroomExam, completed: true },
+    ],
+  })
+  assert.equal(status().status, "submitted")
+  assert.equal(state.writes.filter(w => w.kind === "submit").length, 1)
+})
+
+test("a reassigned leaf stops a stale course write even when the list has not refreshed", async (t) => {
+  for (const afterSave of [false, true]) {
+    const { runner, state, status } = fixture(t)
+    const { paperRevision } = await runner.adopt(courseExam)
+    if (afterSave) {
+      state.beforeSave = () => {
+        state.leafNumber = 94
+      }
+    }
+    else {
+      state.leafNumber = 94
+    }
+    await assert.rejects(runner.turnIn(courseExam, entries(), paperRevision), /试卷编号已变化/)
+    assert.equal(status().paperRevision, undefined)
+    assert.equal(status().status, "cancelled")
+    assert.deepEqual(state.writes.map(w => w.kind), afterSave
+      ? ["save"]
+      : [])
+  }
+})
+
+test("the start marker cannot authorize opening an expired exam after a slow local write", async (t) => {
+  for (const automatic of [false, true]) {
+    let persisted
+    let reached = false
+    const f = fixture(t, {
+      official: 0,
+      persist(rows) {
+        const job = rows[0]
+        if (job?.startRequestSent && !job.appStarted) {
+          reached = true
+          f.state.now = job.item.deadline
+        }
+        persisted = structuredClone(rows)
+      },
+    })
+    f.item.deadline = f.state.now + 100
+    await f.runner.requestStart(f.item, { automatic, interactive: !automatic, useAI: automatic })
+    assert.equal(reached, true)
+    assert.equal(f.status().startUnconfirmed, false)
+    assert.equal(!!persisted[0].startRequestSent, false)
+    assert.match(f.status().message, /已截止/)
+    assert.deepEqual(f.state.writes.map(w => w.kind), ["login"])
+  }
 })
 
 test("preview of an in-progress exam never creates platform authentication", async (t) => {
@@ -437,6 +644,299 @@ for (const [description, change] of [
   })
 }
 
+test("manual submission rejects edited options under unchanged IDs before saving", async (t) => {
+  const { runner, item, state } = fixture(t)
+  const adopted = await runner.adopt(item)
+  state.questions = structuredClone(questions)
+  state.questions[0].Options[0].value = "改后"
+  await assert.rejects(runner.turnIn(item, entries(), adopted.paperRevision), /试卷内容已变化/)
+  assert.deepEqual(state.writes, [])
+})
+
+for (const changed of [false, true]) {
+  test(`a fresh adoption only reuses an explanation for matching content (changed: ${changed})`, async (t) => {
+    const { runner, item, state, platform, status } = fixture(t)
+    await runner.adopt(item)
+    await runner.generate(item)
+    await runner.pump()
+    assert.equal(state.generations, 1)
+    platform.epoch++
+    runner.syncSession()
+    state.questions = structuredClone(questions)
+    if (changed)
+      state.questions[1].Options[0].value = "不同选项"
+    const preview = await runner.preview(item)
+    const cached = runner.answers(item.id)
+    assert.ok(preview.paperFingerprint)
+    assert.equal(preview.paperFingerprint === cached.paperFingerprint, !changed)
+    const adopted = await runner.adopt(item)
+    assert.equal(adopted.hasAnswers, !changed)
+    await runner.generate(item)
+    await runner.pump()
+    assert.equal(status().status, "ready")
+    assert.equal(state.generations, changed ? 2 : 1)
+    assert.deepEqual(state.writes, [])
+  })
+}
+
+test("a legacy reference remains readable but cannot fill a new attempt without a content fingerprint", async (t) => {
+  let rows
+  const first = fixture(t, {
+    persist: jobs => (rows = structuredClone(jobs)),
+  })
+  await first.runner.adopt(first.item)
+  await first.runner.generate(first.item)
+  await first.runner.pump()
+  assert.ok(rows[0].referenceFingerprint)
+  delete rows[0].referenceFingerprint
+  const { runner, state, item } = fixture(t, { initial: rows })
+  assert.ok(runner.answers(item.id).answers.length)
+  assert.equal((await runner.adopt(item)).hasAnswers, false)
+  await runner.generate(item)
+  await runner.pump()
+  assert.equal(state.generations, 1)
+  assert.deepEqual(state.writes, [])
+})
+
+test("a change after the manual save invalidates the paper before hand-in", async (t) => {
+  const { runner, item, state, status } = fixture(t)
+  const { paperRevision } = await runner.adopt(item)
+  state.beforeSave = () => {
+    state.questions = structuredClone(questions)
+    state.questions[1].Body = "保存期间更新的题目"
+  }
+  await assert.rejects(runner.turnIn(item, entries(), paperRevision), /试卷内容已变化/)
+  await runner.pump()
+  assert.deepEqual(state.writes.map(w => w.kind), ["save"])
+  assert.equal(status().paperRevision, undefined)
+  assert.equal(status().canResume, true)
+  assert.equal(status().submissionIssue, undefined)
+})
+
+test("the final exam check catches question changes during the first pre-submit readback", async (t) => {
+  const { runner, item, state, status } = fixture(t)
+  const { paperRevision } = await runner.adopt(item)
+  state.beforeReadback = () => {
+    const savedAt = state.events.indexOf("save")
+    if (savedAt >= 0 && state.events.slice(savedAt).filter(event => event === "readback").length === 2) {
+      state.questions = structuredClone(questions)
+      state.questions[1].Body = "交卷核对期间更换的题目"
+    }
+  }
+  await assert.rejects(runner.turnIn(item, entries(), paperRevision), /试卷内容已变化/)
+  await runner.pump()
+  assert.equal(status().canResume, true)
+  assert.equal(status().paperRevision, undefined)
+  assert.equal(status().submissionIssue, undefined)
+  assert.deepEqual(state.writes.map(w => w.kind), ["save"])
+})
+
+test("a retry of verified answers checks for changes during the last timing request", async (t) => {
+  const { runner, item, state, status } = fixture(t)
+  const { paperRevision } = await runner.adopt(item)
+  state.beforeTiming = () => {
+    if (state.events.includes("save"))
+      throw new Error("offline")
+  }
+  await assert.rejects(runner.turnIn(item, entries(), paperRevision), /未交卷/)
+  assert.equal(status().submissionIssue, "preflight")
+  state.events.length = 0
+  state.beforeTiming = () => {
+    if (state.events.includes("readback"))
+      state.saved.set("2", [choiceB])
+  }
+  await assert.rejects(runner.turnIn(item, entries(), status().paperRevision), /答案不完整或已变化/)
+  await runner.pump()
+  assert.equal(status().submissionIssue, "answers")
+  assert.equal(status().savedVerified, false)
+  assert.deepEqual(state.writes.map(w => w.kind), ["save"])
+})
+
+test("external completion detected by the write guard stops before reading a closed paper", async (t) => {
+  for (const afterSave of [false, true]) {
+    const { runner, item, state } = fixture(t)
+    const { paperRevision } = await runner.adopt(item)
+    state.events.length = 0
+    if (afterSave) {
+      state.beforeSave = () => {
+        state.official = 2
+      }
+    }
+    else {
+      state.official = 2
+    }
+    const job = await runner.turnIn(item, entries(), paperRevision)
+    assert.equal(job.status, "submitted")
+    assert.equal(job.submissionIssue, undefined)
+    assert.equal(state.events.filter(event => event === "paper").length, afterSave ? 1 : 0)
+    assert.deepEqual(state.writes.map(w => w.kind), afterSave
+      ? ["save"]
+      : [])
+  }
+})
+
+test("a fresh explanation cannot attach a new question to an older open editor", async (t) => {
+  const { runner, item, state, status } = fixture(t)
+  const { paperRevision } = await runner.adopt(item)
+  state.questions = structuredClone(questions)
+  state.questions[1].Body = "已换题"
+  runner.requestExplanation(item)
+  await t.waitFor(() => assert.equal(status().reviewPending, false))
+  assert.equal(state.generations, 0)
+  assert.equal(status().canResume, true)
+  assert.equal(status().hasAnswers, false)
+  assert.match(status().message, /试卷内容已变化/)
+  await assert.rejects(runner.turnIn(item, entries(), paperRevision), /试卷已变化/)
+  assert.deepEqual(state.writes, [])
+})
+
+test("manual confirmation locks the paper during reread and reports preflight separately from dispatch", async (t) => {
+  const stages = []
+  const f = fixture(t, {
+    onProgress() {
+      const job = f.status()
+      if (job?.status === "submitting")
+        stages.push(job.message)
+    },
+  })
+  const { paperRevision } = await f.runner.adopt(f.item)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.state.beforePaper = () => {
+    entered.resolve()
+    return release.promise
+  }
+  const result = f.runner.turnIn(f.item, entries(), paperRevision)
+  try {
+    await Promise.race([entered.promise, result])
+    assert.equal(f.status().status, "saving")
+    assert.deepEqual(f.state.writes, [])
+    await assert.rejects(f.runner.turnIn(f.item, entries(), paperRevision), /正在处理/)
+  }
+  finally {
+    release.resolve()
+  }
+  assert.equal((await result).status, "submitted")
+  assert.deepEqual(stages, ["正在核对交卷条件", "正在提交试卷"])
+})
+
+test("failure to persist the dispatch marker blocks the write and permits an explicit retry", async (t) => {
+  let locked = true
+  let lastSaved
+  const { runner, item, state, status } = fixture(t, {
+    persist(rows) {
+      const job = rows[0]
+      if (locked && job?.status === "submitting" && !job.submitPreflight)
+        throw new Error("disk unavailable")
+      lastSaved = structuredClone(job)
+    },
+  })
+  const { paperRevision } = await runner.adopt(item)
+  await assert.rejects(runner.turnIn(item, entries(), paperRevision), /尚未交卷/)
+  assert.equal(lastSaved.submitPreflight, true)
+  assert.equal(status().submissionIssue, "storage")
+  assert.equal(status().savedVerified, true)
+  locked = false
+  await runner.pump()
+  assert.deepEqual(state.writes.map(w => w.kind), ["save"])
+  await runner.turnIn(item, entries(), status().paperRevision)
+  assert.deepEqual(state.writes.map(w => w.kind), ["save", "submit"])
+  assert.equal(lastSaved.status, "submitted")
+})
+
+for (const automatic of [false, true]) {
+  test(`expiry while persisting the dispatch marker prevents hand-in (automatic: ${automatic})`, async (t) => {
+    let persisted
+    let delayed = false
+    const f = fixture(t, {
+      official: automatic ? 0 : 1,
+      persist(rows) {
+        const job = rows[0]
+        if (job?.status === "submitting" && !job.submitPreflight) {
+          delayed = true
+          f.state.now = job.deadline
+        }
+        persisted = structuredClone(rows)
+      },
+    })
+    if (automatic) {
+      f.state.saved.clear()
+      await f.runner.requestStart(f.item, { automatic: true })
+      await f.runner.pump()
+    }
+    else {
+      const { paperRevision } = await f.runner.adopt(f.item)
+      await assert.rejects(f.runner.turnIn(f.item, entries(), paperRevision), /已结束/)
+    }
+    await f.runner.pump()
+    assert.equal(delayed, true)
+    assert.equal(f.state.writes.filter(w => w.kind === "save").length, 1)
+    assert.equal(f.state.writes.some(w => w.kind === "submit"), false)
+    assert.equal(f.status().savedVerified, true)
+    assert.equal(f.status().submissionIssue, "deadline")
+    const restored = fixture(t, { initial: persisted })
+    assert.equal(restored.status().submissionIssue, "deadline")
+  })
+}
+
+for (const source of ["clock", "list"]) {
+  test(`a deadline reached during the final list wait keeps verified answers (${source})`, async (t) => {
+    const { runner, item, state, status, platform } = fixture(t)
+    const adopted = await runner.adopt(item)
+    const scan = Promise.withResolvers()
+    const waiting = Promise.withResolvers()
+    state.pendingScan = () => {
+      if (!state.events.includes("save"))
+        return
+      waiting.resolve()
+      return scan.promise
+    }
+    const result = assert.rejects(runner.turnIn(item, entries(), adopted.paperRevision), /答案已保存，未交卷/)
+    await waiting.promise
+    assert.equal(status().savedVerified, true)
+    if (source === "clock")
+      state.now = item.deadline + 1
+    state.pendingScan = undefined
+    scan.resolve({
+      items: [
+        source === "list"
+          ? { ...item, expired: true, deadline: state.now - 1 }
+          : item,
+      ],
+    })
+    await result
+    await runner.pump()
+    assert.equal(status().submissionIssue, "deadline")
+    assert.equal(status().status, "platform")
+    assert.equal(status().savedVerified, true)
+    assert.equal(canRestart({
+      jobs: runner.status(),
+    }), true)
+    platform.epoch++
+    runner.syncSession()
+    assert.notEqual(status().submissionIssue, "uncertain")
+    assert.deepEqual(state.writes.map(w => w.kind), ["save"])
+  })
+}
+
+test("a timing outage before submit permits retry without another save", async (t) => {
+  const { runner, item, state, status } = fixture(t)
+  const adopted = await runner.adopt(item)
+  state.beforeTiming = () => {
+    if (state.events.includes("save"))
+      throw new Error("offline")
+  }
+  await assert.rejects(runner.turnIn(item, entries(), adopted.paperRevision), /未交卷/)
+  assert.equal(status().submissionIssue, "preflight")
+  assert.equal(status().status, "saved")
+  assert.equal(status().savedDraftRevision, adopted.paperRevision)
+  assert.notEqual(status().paperRevision, adopted.paperRevision)
+  state.beforeTiming = undefined
+  await runner.turnIn(item, entries(), status().paperRevision)
+  assert.equal(status().savedDraftRevision, adopted.paperRevision)
+  assert.deepEqual(state.writes.map(w => w.kind), ["save", "submit"])
+})
+
 test("an answer changed during final preflight stops the hand-in after verified saving", async (t) => {
   const { runner, item, state, status } = fixture(t)
   const adopted = await runner.adopt(item)
@@ -464,6 +964,10 @@ test("an answer changed during final preflight stops the hand-in after verified 
   state.saved.set("1", [choiceA])
   await assert.rejects(
     runner.turnIn(item, entries(choiceB, choiceA), editable.paperRevision),
+    /试卷已变化/,
+  )
+  await assert.rejects(
+    runner.turnIn(item, entries(choiceB, choiceA), status().paperRevision),
     /发生变化，未覆盖/,
   )
   assert.deepEqual(
@@ -503,6 +1007,7 @@ test("submitting validates choices, saves edits, reads back, and serializes comp
 
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
+  state.events.length = 0
   state.beforeSave = () => {
     entered.resolve()
     return release.promise
@@ -544,6 +1049,24 @@ test("submitting validates choices, saves edits, reads back, and serializes comp
   const savedAt = state.events.indexOf("save")
   const submittedAt = state.events.indexOf("submit")
   assert.ok(state.events.slice(savedAt + 1, submittedAt).includes("readback"))
+  assert.deepEqual(state.events, [
+    "cover",
+    "paper",
+    "timing",
+    "readback",
+    "save",
+    "readback",
+    "cover",
+    "paper",
+    "timing",
+    "readback",
+    "cover",
+    "paper",
+    "timing",
+    "readback",
+    "submit",
+    "cover",
+  ])
   await assert.rejects(runner.turnIn(item, entries(choiceB, choiceB), revision), /已结束/)
   assert.deepEqual(
     state.writes.map(write => write.kind),
@@ -613,6 +1136,32 @@ test("unconfirmed submission is never resent and a later cover read confirms it"
     state.writes.map(write => write.kind),
     ["save", "submit"],
   )
+})
+
+test("a completed list or cached preview settles a lost manual receipt without resubmitting", async (t) => {
+  for (const source of ["list", "preview"]) {
+    const { runner, item, state, status } = fixture(t, { confirmed: false })
+    const { paperRevision } = await runner.adopt(item)
+    await assert.rejects(runner.turnIn(item, entries(), paperRevision), /待核对|未确认/)
+    runner.observe({
+      items: [
+        { ...item, status: "in-progress" },
+      ],
+    })
+    assert.equal(status().submissionIssue, "uncertain")
+    const completed = { ...item, completed: true, status: "submitted" }
+    if (source === "preview") {
+      assert.equal((await runner.preview(completed)).status, "submitted")
+    }
+    else {
+      runner.observe({
+        items: [completed],
+      })
+    }
+    assert.equal(status().status, "submitted")
+    assert.equal(status().submissionIssue, undefined)
+    assert.deepEqual(state.writes.map(write => write.kind), ["save", "submit"])
+  }
 })
 
 test("changing the login epoch invalidates revision and blocks submission during save", async (t) => {

@@ -29,9 +29,10 @@ function createRestart({
         const saved = await awaitSaveResult(
           () =>
             window.webContents.executeJavaScript(
-              devLaunch
-                ? "window.pojingPrepareRestart?.(true) ?? false"
-                : "window.pojingPrepareRestart ? window.pojingPrepareRestart() : false",
+              // Only the update dialog can show and confirm a discard warning.
+              forUpdate && !devLaunch
+                ? "window.pojingPrepareRestart?.() ?? false"
+                : "window.pojingPrepareRestart?.(true) ?? false",
             ),
           timeoutMs,
         )

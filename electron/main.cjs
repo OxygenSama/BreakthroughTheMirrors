@@ -6,7 +6,6 @@ const {
   safeStorage,
   dialog,
   ipcMain,
-  clipboard,
   Tray,
   Menu,
   nativeImage,
@@ -16,7 +15,7 @@ const {
   Notification,
 } = require("electron")
 const { createLogger } = require("../lib/logger.cjs")
-const { createSettingsStore, desktopPreferences } = require("../lib/settings-store.cjs")
+const { openSettingsStore, desktopPreferences } = require("../lib/settings-store.cjs")
 const notice = require("../public/notice.js")
 const { createServer } = require("../server.cjs")
 const { canvasColor, createGlassController } = require("./glass.cjs")
@@ -36,10 +35,12 @@ module.exports = function startDesktop({
   let tray
   let updates
   let desktopAlerts
+  let speechCache
   let glassController
   let official
   let log
   let settingsStore
+  let slideExport
   let rememberWindowSize
   let officialCookie = ""
   let quitting = false
@@ -90,19 +91,46 @@ module.exports = function startDesktop({
       ? window
       : null),
     quit: () => app.quit(),
-    async confirmDiscard(target) {
+    canQuit: () => !slideExport,
+    async flush() {
+      const saved = local?.flushPendingSaves()
+      rememberWindowSize?.()
+      settingsStore?.flush()
+      // An export already being published should finish its disk write.
+      if (slideExport?.writing)
+        await slideExport.task.catch(() => {})
+      return saved
+    },
+    async confirmDiscard(target, { rendererSaved, recordsSaved }) {
       restoreWindow()
+      const details = []
+      if (!rendererSaved)
+        details.push("请检查手填答案、对话草稿和 API 设置。退出会丢失未保存的内容，不会自动交卷。登录失效后，请先重新登录原账号恢复草稿。")
+      if (!recordsSaved)
+        details.push("本机设置、登录信息或作业记录未能保存，请检查磁盘空间和文件占用。")
+      if (slideExport)
+        details.push("课件 PDF 仍在导出，退出会中断本次下载。")
+      details.push("现在退出可能丢失最近的修改。")
       const result = await dialog.showMessageBox(target, {
         type: "warning",
         title: "退出破镜",
-        message: "对话草稿尚未保存",
-        detail: "请先完成输入并检查保存状态。现在退出可能丢失最近输入的内容。",
+        message: slideExport && rendererSaved && recordsSaved
+          ? "课件仍在导出"
+          : "还有内容未保存",
+        detail: details.join("\n"),
         buttons: ["返回检查", "仍然退出"],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
       })
-      return result.response === 1
+      if (result.response !== 1)
+        return false
+      const active = slideExport
+      if (active) {
+        active.controller.abort()
+        await active.task.catch(() => {})
+      }
+      return true
     },
   })
   app.on("second-instance", (_event, args, _directory, data) => {
@@ -129,7 +157,7 @@ module.exports = function startDesktop({
       const legacyDesktopFiles = storageRoots.map(directory =>
         path.join(directory, "desktop-preferences.json"),
       )
-      settingsStore = createSettingsStore({
+      settingsStore = await openSettingsStore({
         directory: settingsDirectory,
         onError: (error) => {
           log.error(error)
@@ -137,12 +165,12 @@ module.exports = function startDesktop({
         },
         legacyDesktopFiles,
       })
-      if (packaged) {
-        require("../lib/credential-migration.cjs").migrateCredentials(
-          settingsDirectory,
-          storageRoots,
-        )
-      }
+      const credentialSource = packaged
+        ? require("../lib/credential-migration.cjs").migrateCredentials(
+            settingsDirectory,
+            storageRoots,
+          )
+        : { trustedOwner: true }
       let desktopPrefs = settingsStore.desktop
       activated = desktopPreferences(desktopPrefs, {}).noticeAccepted
       const { version, releaseChannel } = require("../package.json")
@@ -203,13 +231,7 @@ module.exports = function startDesktop({
       ipcMain.on("initial-user-settings", (event) => {
         event.returnValue = settingsStore.ui
       })
-      ipcMain.handle("save-user-settings", (_event, value) => {
-        if (value?.fullscreenGuideSeen === true && !settingsStore.ui.fullscreenGuideSeen) {
-          settingsStore.setUI({ fullscreenGuideSeen: true })
-          settingsStore.flush()
-        }
-        return settingsStore.setUI(value)
-      })
+      ipcMain.handle("save-user-settings", (_event, value) => settingsStore.setUI(value))
       ipcMain.handle("notice-accept", (event, noticeVersion, licenseVersion) => {
         const frame = event.senderFrame
         if (
@@ -251,24 +273,30 @@ module.exports = function startDesktop({
           },
         )
       })
+      function saveDesktopPreferences(value) {
+        desktopPrefs = settingsStore.setDesktop(value, { immediate: true })
+      }
       ipcMain.handle("save-desktop-preferences", (_event, value) => {
         // Older renderers echoed the entire preferences form for unrelated changes.
         if (typeof value.startup === "boolean" && Object.keys(value).length === 1) {
           const enabled = startup.set(value.startup)
           if (enabled === null)
             throw new Error("当前版本不支持开机自启动")
-          desktopPrefs.startup = enabled
+          // Windows owns this switch. A failed mirror write must not undo the
+          // indicator after the actual login item has already changed.
+          desktopPrefs = settingsStore.setDesktop({ startup: enabled })
+          return
         }
+        const changes = {}
         if (typeof value.autoLogin === "boolean")
-          desktopPrefs.autoLogin = value.autoLogin
+          changes.autoLogin = value.autoLogin
         if (value.closeAction) {
-          desktopPrefs.closeAction = value.closeAction === "quit"
+          changes.closeAction = value.closeAction === "quit"
             ? "quit"
             : "minimize"
-          desktopPrefs.closePromptSeen = true
+          changes.closePromptSeen = true
         }
-        settingsStore.setDesktop(desktopPrefs)
-        settingsStore.flush()
+        saveDesktopPreferences(changes)
       })
       ipcMain.handle("window-appearance", (_event, value) => glassController.update(value))
       ipcMain.handle("window-control", (_event, action) => {
@@ -302,12 +330,12 @@ module.exports = function startDesktop({
       ipcMain.handle("confirm-window-close", (_event, action) => {
         if (!activated)
           return app.quit()
-        desktopPrefs.closeAction = action === "quit"
-          ? "quit"
-          : "minimize"
-        desktopPrefs.closePromptSeen = true
-        settingsStore.setDesktop(desktopPrefs)
-        settingsStore.flush()
+        saveDesktopPreferences({
+          closeAction: action === "quit"
+            ? "quit"
+            : "minimize",
+          closePromptSeen: true,
+        })
         if (desktopPrefs.closeAction === "quit")
           app.quit()
         else sendToTray()
@@ -322,19 +350,10 @@ module.exports = function startDesktop({
       const chatClipboard = require("./chat-clipboard.cjs").createChatClipboard(require("electron"))
       ipcMain.handle("chat-copy-text", (_event, text) => chatClipboard.copyText(text))
       ipcMain.handle("chat-copy-image", (_event, data) => chatClipboard.copyImage(data))
-      ipcMain.handle("classroom-paste-image", (event) => {
+      ipcMain.handle("classroom-paste-image", async (event) => {
         if (event.sender !== window?.webContents || event.senderFrame?.parent)
           throw new Error("无法读取剪贴板")
-        const image = clipboard.readImage()
-        if (image.isEmpty())
-          throw new Error("剪贴板里没有图片")
-        const { width, height } = image.getSize()
-        if (width * height > 32_000_000)
-          throw new Error("图片尺寸过大")
-        const png = image.toPNG()
-        if (png.length > 12 * 1024 * 1024)
-          throw new Error("单张图片不能超过 12 MB")
-        return new Uint8Array(png)
+        return chatClipboard.readClassroomImage()
       })
       const slideDirectory = () =>
         path.isAbsolute(desktopPrefs.slideDirectory || "")
@@ -354,34 +373,58 @@ module.exports = function startDesktop({
               = process.platform === "win32"
                 ? selected.toLowerCase() === desktop.toLowerCase()
                 : selected === desktop
-            desktopPrefs.slideDirectory = isDesktop ? "" : selected
-            settingsStore.setDesktop({ slideDirectory: desktopPrefs.slideDirectory })
-            settingsStore.flush()
+            saveDesktopPreferences({
+              slideDirectory: isDesktop ? "" : selected,
+            })
           }
         }
         return slideDirectory()
       })
       ipcMain.handle("export-slides", async (_event, selection) => {
-        const { lesson } = local.state()
+        if (slideExport || quitGuard.busy())
+          throw new Error("请等待当前操作完成")
+        const { lesson, profile } = local.state()
         if (
-          !lesson
+          !profile?.id
+          || profile.id !== selection?.owner
+          || !lesson
           || lesson.id !== selection?.lessonId
           || lesson.presentationId !== selection?.presentationId
         ) {
           throw new Error("当前课件已切换，请重新下载")
         }
         const exporter = require("./slide-export.cjs")
-        const decodeImage = buffer => nativeImage.createFromBuffer(buffer)
-        return exporter.exportSlides({
-          lesson,
-          directory: slideDirectory(),
-          decodeImage,
-        })
+        const current = {
+          controller: new AbortController(),
+          owner: profile.id,
+        }
+        slideExport = current
+        try {
+          current.task = exporter.exportSlides({
+            lesson,
+            directory: slideDirectory(),
+            decodeImage: buffer => nativeImage.createFromBuffer(buffer),
+            fetchImage: desktopFetch,
+            signal: current.controller.signal,
+            beforeWrite() {
+              if (quitting || local.state().profile?.id !== current.owner)
+                throw new Error("账号已切换，已停止导出")
+              current.writing = true
+            },
+          })
+          return await current.task
+        }
+        finally {
+          slideExport = null
+        }
       })
-      const file = path.join(settingsDirectory, "model-config.enc")
-      const config = vault.load(file)
-      const sessionFile = path.join(settingsDirectory, "rain-session.enc")
-      const savedSession = vault.load(sessionFile)
+      const accounts = require("../lib/credential-store.cjs").openAccountStores({
+        vault,
+        directory: settingsDirectory,
+        settings: settingsStore,
+        onError: code => desktopAlerts?.report(code, "once"),
+      })
+      const sessionStore = accounts.session
       const avatarFile = id =>
         path.join(
           settingsDirectory,
@@ -407,26 +450,25 @@ module.exports = function startDesktop({
           return picture.toDataURL()
         },
       })
-      const observedExamFile = path.join(settingsDirectory, "observed-classroom-exams.enc")
-      const homeworkFile = path.join(settingsDirectory, "homework-jobs.enc")
-      const discoveryFile = path.join(settingsDirectory, "homework-discovery.enc")
+      const homeworkStorage = require("../lib/homework-store.cjs").openHomeworkStorage({
+        vault,
+        directory: settingsDirectory,
+        onError: code => desktopAlerts?.report(code, "once"),
+      })
       const speechCacheFile = path.join(settingsDirectory, "speech-transcripts.enc")
-      const speechCache = vault.load(speechCacheFile) || {}
+      speechCache = require("../lib/speech-cache.cjs").createSpeechCache({
+        vault,
+        file: speechCacheFile,
+        scope: () => local?.state().profile?.id || "",
+        onError: failed => desktopAlerts?.report("speech-cache", failed),
+      })
       const speech = require("../lib/speech.cjs").createSpeech({
         speechFolder,
         decodeAudio: require("./audio-decoder.cjs").decodeAudio,
         directory: path.join(settingsDirectory, "speech-runtime"),
-        cache: {
-          scope: () => local?.state().profile?.id || "",
-          get: key => speechCache[key],
-          set: (key, text) => {
-            speechCache[key] = text
-            vault.save(speechCacheFile, speechCache)
-          },
-        },
+        cache: speechCache,
       })
-      const persistHomework = (jobs) => {
-        vault.save(homeworkFile, jobs)
+      const updateHomeworkPower = (jobs) => {
         const owner = local?.state().profile?.id
         const needed = jobs.some(
           j =>
@@ -442,11 +484,16 @@ module.exports = function startDesktop({
               j.status,
             ),
         )
-        if (needed && homeworkPowerBlocker === null)
-          homeworkPowerBlocker = powerSaveBlocker.start("prevent-app-suspension")
-        if (!needed && homeworkPowerBlocker !== null) {
-          powerSaveBlocker.stop(homeworkPowerBlocker)
-          homeworkPowerBlocker = null
+        try {
+          if (needed && homeworkPowerBlocker === null)
+            homeworkPowerBlocker = powerSaveBlocker.start("prevent-app-suspension")
+          if (!needed && homeworkPowerBlocker !== null) {
+            powerSaveBlocker.stop(homeworkPowerBlocker)
+            homeworkPowerBlocker = null
+          }
+        }
+        catch {
+          log.write("homework.power", { status: "unavailable" })
         }
       }
       const desktopFetch = (url, options) => require("electron").net.fetch(String(url), options)
@@ -461,37 +508,32 @@ module.exports = function startDesktop({
           require("../lib/web-search.cjs").search(query, { ...options, fetcher: desktopFetch }),
         getOfficialExamSession: (course, exam) => official?.activeExamSession(course, exam),
         getOfficialCookie: origin => require("./official.cjs").readOfficialCookie(origin),
-        chatHistory: require("../lib/chat-history.cjs").createChatHistory({
+        chatHistory: require("../lib/chat-history.cjs").desktopChatHistory({
           directory: path.join(settingsDirectory, "chat-history"),
           vault,
         }),
-        observedExams: vault.load(observedExamFile) || [],
-        onObservedExams: value => vault.save(observedExamFile, value),
+        ...homeworkStorage,
         getAutomationSettings: () => settingsStore.ui,
         speech,
-        homeworkJobs: vault.load(homeworkFile) || [],
-        onHomeworkJobs: persistHomework,
-        homeworkDiscovery: vault.load(discoveryFile) || [],
-        onHomeworkDiscovery: value => vault.save(discoveryFile, value),
+        onHomeworkActivity: updateHomeworkPower,
         port,
-        aiConfig: config,
-        aiOwnerId: savedSession?.profile?.id,
-        savedSession: desktopPrefs.autoLogin ? savedSession : null,
+        aiConfig: accounts.aiConfig,
+        aiReadOnly: accounts.aiReadOnly,
+        temporarySession: sessionStore.temporary,
+        aiOwnerId: credentialSource.trustedOwner ? sessionStore.legacyOwner : null,
+        savedSession: desktopPrefs.autoLogin ? sessionStore.initial : null,
+        onSessionBlocked: sessionStore.blockPrevious,
         onSession: (value) => {
-          officialCookie = value?.cookie || ""
-          if (!value) {
-            vault.remove(sessionFile)
-            return official?.clear()
-          }
-          vault.save(sessionFile, value)
+          if (value)
+            officialCookie = value.cookie || ""
+          sessionStore.save(value)
+          if (slideExport && slideExport.owner !== value?.profile?.id)
+            slideExport.controller.abort()
+          if (!value)
+            officialCookie = ""
         },
-        onAIConfig: (value) => {
-          if (!value) {
-            vault.remove(file)
-            return
-          }
-          vault.save(file, value)
-        },
+        clearOfficialSession: () => official?.clear(),
+        onAIConfig: accounts.onAIConfig,
       })
       const origin = await local.start()
       const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
@@ -529,6 +571,7 @@ module.exports = function startDesktop({
           fetcher: desktopFetch,
           canUpdate: () => activated,
           updateStore,
+          rolledBack,
           restart: validate => restart({ validate, forUpdate: true }),
           onSaveError: () => window?.webContents.send("settings-save-error"),
         })
@@ -546,8 +589,9 @@ module.exports = function startDesktop({
         if (!activated || !window || window.isDestroyed())
           return
         const { width, height } = window.getNormalBounds()
-        desktopPrefs.windowSize = { width, height }
-        settingsStore.setDesktop({ windowSize: desktopPrefs.windowSize })
+        desktopPrefs = settingsStore.setDesktop({
+          windowSize: { width, height },
+        })
       }
       window.on("resized", rememberWindowSize)
 
@@ -626,7 +670,7 @@ module.exports = function startDesktop({
       restart = require("./restart.cjs").createRestart({
         app,
         getWindow: () => window,
-        canRestart: () => !quitGuard.busy() && local.canRestart(),
+        canRestart: () => !slideExport && !quitGuard.busy() && local.flushPendingSaves() && local.canRestart(),
         flush: () => settingsStore?.flush(),
         args: dev
           ? dev.args
@@ -647,7 +691,7 @@ module.exports = function startDesktop({
             label: "重新启动",
             click: async () => {
               if ((await restart()).error === "busy")
-                dialog.showMessageBox(window, { message: "当前仍有任务，请完成后再重启。" })
+                dialog.showMessageBox(window, { message: "有任务正在进行或更改尚未保存，请处理后再重启。" })
             },
           },
           { type: "separator" },
@@ -757,6 +801,7 @@ module.exports = function startDesktop({
       return
     quitting = true
     updates?.stop()
+    speechCache?.flush()
     desktopAlerts?.clear()
     try {
       rememberWindowSize?.()

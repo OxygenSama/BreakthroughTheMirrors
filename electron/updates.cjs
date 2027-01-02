@@ -18,6 +18,7 @@ function bindUpdates({
   fetcher,
   startupDelayMs,
   updateStore,
+  rolledBack,
   download,
   restart,
   canUpdate = () => true,
@@ -25,7 +26,20 @@ function bindUpdates({
 }) {
   const file = path.join(directory, "updates.json")
   let disposed = false
-  const snapshot = state => ({ ...state, installation: installer?.state() || null })
+  const snapshot = (state) => {
+    let installation = installer?.state() || null
+    if (state.installFailed && state.available && ["idle", "rollback"].includes(installation?.phase)) {
+      installation = {
+        ...installation,
+        phase: "failed",
+        error: state.error,
+        version: state.available.version,
+      }
+    }
+    if (installation?.phase === "rollback" && rolledBack === false)
+      installation.announced = true
+    return { ...state, installation }
+  }
   const isLive = () => !disposed && !window.isDestroyed() && !window.webContents.isDestroyed()
   const send = (state, notify) => {
     if (isLive())
@@ -44,13 +58,24 @@ function bindUpdates({
     currentVersion,
     startupDelayMs,
     prepare: installer?.prepare,
+    retryVersion: installer?.retryVersion,
     read() {
-      if (!fs.existsSync(file) || fs.statSync(file).size > 32768)
+      if (updateStore?.unavailable?.())
+        throw Object.assign(new Error("无法读取更新记录"), { code: "update-record" })
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+      if (!stat)
         return null
-      return JSON.parse(fs.readFileSync(file, "utf8"))
+      if (!stat.isFile() || stat.size > 32768)
+        throw new Error("更新设置文件异常")
+      const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)
+        || ["enabled", "autoInstall"].some(key => saved[key] !== undefined && typeof saved[key] !== "boolean")) {
+        throw new Error("无法识别更新设置")
+      }
+      return saved
     },
     write(data) {
-      fs.writeFileSync(`${file}.tmp`, JSON.stringify(data), "utf8")
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(data), { encoding: "utf8", flush: true })
       fs.renameSync(`${file}.tmp`, file)
     },
     onSaveError() {
@@ -84,14 +109,18 @@ function bindUpdates({
   handle("updates-enable", enabled => snapshot(manager.setEnabled(enabled)))
   handle("updates-auto-install", enabled => snapshot(manager.setAutoInstall(enabled)))
   handle("updates-check", async () => snapshot(await manager.checkNow()))
-  handle("updates-install", async () =>
+  handle("updates-offered", version => manager.confirmOffer(version))
+  handle("updates-install", async version =>
     snapshot(installer
-      ? await manager.installNow()
+      ? await manager.installNow(version)
       : manager.state()))
   handle("updates-restart", async () => {
-    if (!installer?.canRestart() || !restart)
-      return { error: "unavailable" }
-    return restart(() => installer.canRestart())
+    const result = installer?.canRestart() && restart
+      ? await restart(() => installer.canRestart())
+      : { error: "unavailable" }
+    if (result?.error === "unavailable" && installer?.state().error === "file-busy")
+      return { error: "file-busy" }
+    return result
   })
   handle("updates-open", () => shell.openExternal(manager.state().available?.url || RELEASES_URL))
 

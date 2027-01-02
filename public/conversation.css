@@ -633,6 +633,9 @@ summary.chat-source-sites:hover {
 /* Preferences sit in two independent columns, with the same label/control rhythm. */
 #settings {
   --control: var(--settings-control);
+  --control-height: 40px;
+  --settings-row-pad: 14px;
+  --settings-group-gap: 16px;
   container: preferences / inline-size;
   font-size: 0.9375rem;
   line-height: 1.6;
@@ -653,18 +656,24 @@ summary.chat-source-sites:hover {
 }
 .settings-column > .card {
   container: preference-card / inline-size;
+  padding-block: min(var(--panel-pad), 24px);
 }
-.settings-column h2 {
-  margin: 0 0 14px;
+/* The last visible row supplies the bottom inset, even when later rows are hidden. */
+.settings-column > :is(.automation-card, .appearance-card, .about-card) {
+  padding-block-end: 0;
+}
+.settings-column > .card > :is(h2, .api-heading, .section-heading) {
+  margin: 0;
+  padding-block-end: var(--settings-row-pad);
+}
+.settings-column > :is(.api-card, .connection-card) > :is(.api-heading, h2) {
+  border-block-end: 1px solid var(--border-divider);
+  margin-block-end: var(--settings-group-gap);
 }
 .api-heading {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 14px;
-}
-.api-heading h2 {
-  margin: 0;
 }
 #api-help {
   width: 28px;
@@ -706,9 +715,13 @@ summary.chat-source-sites:hover {
 .setting-row > :last-child {
   flex-shrink: 0;
 }
+#settings :is(.setting-row, .update-info, .about-card summary) {
+  min-height: calc(var(--control-height) + 2 * var(--settings-row-pad) + 1px);
+  padding-block: var(--settings-row-pad);
+  border-block-start: 1px solid var(--border-divider);
+}
 #settings .setting-row {
-  min-height: 52px;
-  padding-block: 7px;
+  border-bottom: 0;
   gap: 6px 12px;
 }
 #settings :is(#close-action, #appearance-mode) + .select-trigger {
@@ -851,8 +864,11 @@ summary.chat-source-sites:hover {
 .theme-swatches button[aria-pressed="true"]::after {
   opacity: 1;
 }
+#api-account-hint {
+  margin-bottom: 12px;
+}
 .connection-picker {
-  margin-bottom: 16px;
+  margin-bottom: var(--settings-group-gap);
   gap: 0;
 }
 .connection-picker .select-trigger {
@@ -894,7 +910,7 @@ summary.chat-source-sites:hover {
 #ai-form {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 11px 12px;
+  gap: 12px;
 }
 .api-field {
   display: grid;
@@ -995,23 +1011,12 @@ summary.chat-source-sites:hover {
   display: none;
 }
 .api-actions {
-  margin-top: 16px;
+  margin-top: var(--settings-group-gap);
   flex-wrap: wrap;
 }
 .about-card > .section-heading {
-  margin-bottom: 12px;
   flex-wrap: wrap;
   gap: 8px;
-}
-.about-card .section-heading h2 {
-  margin: 0;
-}
-#updates {
-  border-top: 1px solid var(--border-divider);
-}
-#updates .setting-row {
-  flex-wrap: nowrap;
-  padding-block: 12px;
 }
 #auto-install-updates-label {
   transition:
@@ -1033,11 +1038,12 @@ summary.chat-source-sites:hover {
 }
 .update-copy p {
   margin: 0;
+  line-height: 1.4;
 }
 .update-copy .small {
-  line-height: 1.5;
   margin-top: 2px;
   font-size: var(--font-small);
+  line-height: 1.3;
 }
 #update-status {
   font-variant-numeric: tabular-nums;
@@ -1055,7 +1061,6 @@ summary.chat-source-sites:hover {
   justify-content: space-between;
   align-items: center;
   gap: 10px 16px;
-  padding: 12px 0 16px;
 }
 .update-actions {
   display: flex;
@@ -1208,21 +1213,18 @@ summary.chat-source-sites:hover {
 #about-preview {
   color: var(--accent-text, var(--ink));
 }
-.about-card summary {
-  min-height: 55px;
-  font-size: 15px;
-  border-top: 1px solid var(--border-divider);
-}
 .about-card .disclosure-content {
   display: flow-root;
 }
 .about-card .about-scroll {
   max-block-size: clamp(144px, 30dvh, 240px);
-  margin-block-end: 16px;
+  margin-block-end: var(--settings-group-gap);
 }
 .connection-card dl {
   gap: 12px 16px;
-  margin: 0 0 18px;
+}
+.connection-card #logout {
+  margin-top: var(--settings-group-gap);
 }
 #profile-details dl {
   column-gap: 24px;
@@ -1243,6 +1245,13 @@ summary.chat-source-sites:hover {
   #settings .slide-folder-controls {
     width: 100%;
     max-width: 100%;
+  }
+  .speech-setting-copy {
+    flex-basis: 9em;
+    text-wrap: balance;
+  }
+  #speech-setting-deploy {
+    margin-inline-start: auto;
   }
   #ai-form {
     grid-template-columns: minmax(0, 1fr);

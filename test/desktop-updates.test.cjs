@@ -31,9 +31,11 @@ function setup(t, fetcher, options = {}) {
   }
   const event = { sender: webContents, senderFrame: mainFrame }
   const call = (name, ...args) => handlers.get(`updates-${name}`)(event, ...args)
-  const { legacyFile, ...config } = options
+  const { legacyFile, preferences, ...config } = options
   if (legacyFile)
     fs.writeFileSync(path.join(directory, "release-token.enc"), legacyFile)
+  if (preferences)
+    fs.writeFileSync(path.join(directory, "updates.json"), JSON.stringify(preferences))
   const controller = bindUpdates({
     ipcMain,
     powerMonitor: monitor,
@@ -142,19 +144,7 @@ test("window identity, top frame, and exact origin gate the updater even for rea
     mainFrame.url = "http://127.0.0.1:12345/"
   }
 })
-test("the public updater exposes no credential IPC and a missing release feed can be opened as a fallback", async (t) => {
-  const { call, opened, handlers } = setup(t, async () => new Response(null, { status: 404 }))
-  assert.deepEqual([
-    ...handlers.keys(),
-  ].sort(), [
-    "updates-auto-install",
-    "updates-check",
-    "updates-enable",
-    "updates-install",
-    "updates-open",
-    "updates-restart",
-    "updates-status",
-  ])
+function preload(call) {
   const bridge = {}
   const source = fs.readFileSync(path.join(__dirname, "../electron/preload.cjs"), "utf8")
   require("node:vm").runInNewContext(source, {
@@ -171,6 +161,23 @@ test("the public updater exposes no credential IPC and a missing release feed ca
       }
     },
   })
+  return bridge
+}
+test("the public updater exposes no credential IPC and a missing release feed can be opened as a fallback", async (t) => {
+  const { call, opened, handlers } = setup(t, async () => new Response(null, { status: 404 }))
+  assert.deepEqual([
+    ...handlers.keys(),
+  ].sort(), [
+    "updates-auto-install",
+    "updates-check",
+    "updates-enable",
+    "updates-install",
+    "updates-offered",
+    "updates-open",
+    "updates-restart",
+    "updates-status",
+  ])
+  const bridge = preload(call)
   assert.equal("setUpdateAccess" in bridge, false)
   assert.equal(typeof bridge.checkUpdates, "function")
   assert.equal(bridge.enableAutoInstall(false).autoInstall, false)
@@ -214,16 +221,17 @@ test("errors and old cached releases are distinguishable and a disabled switch d
   assert.match(cached.detail, /超时/)
 })
 
-function stable() {
+function published(version) {
   return Response.json([
     {
-      tag_name: "v1.1.0",
+      tag_name: `v${version}`,
       draft: false,
       prerelease: false,
       published_at: "2026-01-02T01:02:03Z",
     },
   ])
 }
+const stable = () => published("1.1.0")
 function installation(options = {}) {
   let ready = ""
   return {
@@ -322,6 +330,143 @@ test("check-only mode announces a release once, without downloading until an exp
   assert.equal((await call("install")).installation.phase, "ready")
   assert.equal(call("enable", false).installation.phase, "ready")
   assert.equal(api.updateStore.ready(), "1.1.0")
+})
+
+test("a click from a stale renderer cannot install the version discovered before IPC delivery", async (t) => {
+  let version = "1.1.0"
+  let requests = 0
+  const api = installation()
+  const { call } = setup(t, () => {
+    requests++
+    return published(version)
+  }, api)
+  const bridge = preload(call)
+  bridge.enableAutoInstall(false)
+  const previous = await bridge.checkUpdates()
+  version = "1.2.0"
+  await call("check")
+  const stale = await bridge.installUpdate(previous.available.version)
+  assert.equal(stale.available.version, version)
+  assert.equal(stale.installation.phase, "idle")
+  assert.equal(api.updateStore.ready(), "")
+  assert.equal(requests, 2)
+  bridge.confirmUpdateOffer(previous.available.version)
+  assert.equal(bridge.updateStatus().pendingOffer, true)
+  bridge.confirmUpdateOffer(version)
+  assert(!bridge.updateStatus().pendingOffer)
+  assert.equal((await bridge.installUpdate(version)).installation.phase, "ready")
+  assert.equal(api.updateStore.ready(), version)
+  assert.equal(requests, 3)
+})
+
+test("a newer offer survives a staged version and late renderer startup until actually displayed", async (t) => {
+  let version = "1.1.0"
+  const feed = () => published(version)
+  const first = setup(t, feed, installation())
+  const initial = preload(first.call)
+  initial.enableAutoInstall(false)
+  await initial.checkUpdates()
+  initial.confirmUpdateOffer(version)
+  await initial.installUpdate(version)
+  initial.enableUpdates(false)
+  version = "1.2.0"
+  const waiting = await initial.checkUpdates()
+  assert.equal(waiting.installation.phase, "ready")
+  assert.equal(waiting.installation.version, "1.1.0")
+  assert.match(describe(waiting).detail, /1\.2\.0/)
+  const read = ({ directory }) => JSON.parse(fs.readFileSync(path.join(directory, "updates.json"), "utf8"))
+  const preferences = read(first)
+  assert.equal(preferences.notifiedVersion, "1.1.0")
+  assert.equal(preferences.available.version, version)
+  assert(!("pendingOffer" in preferences))
+  first.controller.stop()
+
+  const next = setup(t, feed, installation({ currentVersion: "1.1.0", preferences }))
+  const bridge = preload(next.call)
+  const restored = bridge.updateStatus()
+  assert.equal(restored.enabled, false)
+  assert.equal(restored.nextCheckAt, 0)
+  const pending = bridge.enableUpdates(true)
+  assert.equal(pending.installation.phase, "idle")
+  assert.equal(pending.pendingOffer, true)
+  assert.equal(pending.available.version, version)
+  bridge.confirmUpdateOffer(version)
+  assert.equal(read(next).notifiedVersion, version)
+  assert.equal(bridge.updateStatus().nextCheckAt, pending.nextCheckAt)
+  await bridge.checkUpdates()
+  assert(!bridge.updateStatus().pendingOffer)
+  assert(!next.events.some(([, , notify]) => notify))
+})
+
+test("locked update settings keep the user's opt-out intact until the next manual check can read them", async (t) => {
+  const read = fs.readFileSync
+  const preferences = { enabled: false, autoInstall: false }
+  let requests = 0
+  const lock = t.mock.method(fs, "readFileSync", (name, ...args) => {
+    if (path.basename(name) === "updates.json")
+      throw Object.assign(new Error("in use"), { code: "EBUSY" })
+    return read(name, ...args)
+  })
+  const { call, directory, monitor } = setup(t, () => {
+    requests++
+    return stable()
+  }, {
+    ...installation(),
+    preferences,
+    startupDelayMs: 0,
+  })
+  monitor.emit("resume")
+  assert.equal(call("status").enabled, false)
+  assert.equal((await call("check")).error, "update-settings")
+  assert.equal(requests, 0)
+  lock.mock.restore()
+  assert.deepEqual(JSON.parse(read(path.join(directory, "updates.json"))), preferences)
+  const next = await call("check")
+  assert.equal(requests, 1)
+  assert.equal(next.enabled, false)
+  assert.equal(next.autoInstall, false)
+  assert.equal(next.installation.phase, "idle")
+})
+
+test("an installed package in temporary use is neither declared invalid nor downloaded twice", async (t) => {
+  let downloads = 0
+  const api = installation({
+    download: async () => {
+      downloads++
+      return Buffer.from("package")
+    },
+    restart: async () => ({ error: "" }),
+  })
+  const { call } = setup(t, stable, api)
+  assert.equal((await call("check")).installation.phase, "ready")
+  const lock = t.mock.method(api.updateStore, "ready", () => null)
+  assert.equal((await call("restart")).error, "file-busy")
+  const waiting = await call("check")
+  assert.equal(waiting.installation.phase, "ready")
+  assert.match(describe(waiting).detail, /稍后重试/)
+  lock.mock.restore()
+  assert.equal((await call("restart")).error, "")
+  assert.equal(downloads, 1)
+})
+
+test("the installer error and retry action survive a clean relaunch", async (t) => {
+  const api = installation()
+  api.updateStore.install = () => {
+    throw Object.assign(new Error("in use"), { code: "storage" })
+  }
+  const first = setup(t, stable, api)
+  const result = await first.call("check")
+  assert.equal(result.installation.phase, "failed")
+  first.controller.stop()
+  const preferences = JSON.parse(fs.readFileSync(path.join(first.directory, "updates.json"), "utf8"))
+  const { call } = setup(t, stable, {
+    ...installation(),
+    preferences,
+  })
+  const restored = call("status")
+  assert.equal(restored.installation.phase, "failed")
+  assert.match(describe(restored).detail, /更新文件/)
+  assert.equal((await call("install", "1.1.0")).installation.phase, "ready")
 })
 
 test("a rejected preference write returns a single safe error and preserves both switches", (t) => {
@@ -477,6 +622,25 @@ test("a failed trial stays blocked until explicit retry", async (t) => {
   assert.equal((await call("check")).installation.phase, "rollback")
   assert.equal(api.updateStore.ready(), "")
   assert.equal((await call("install")).installation.phase, "ready")
+})
+
+test("retrying a failed trial requires approval of a newer release even with no cached feed", async (t) => {
+  const failed = "1.1.0"
+  const newer = "1.2.0"
+  const api = installation()
+  api.updateStore.failed = () => failed
+  const { call } = setup(t, () => published(newer), api)
+  const bridge = preload(call)
+  const initial = bridge.updateStatus()
+  assert.equal(initial.available, null)
+  assert.equal(initial.installation.phase, "rollback")
+  const replacement = await bridge.installUpdate(initial.installation.version)
+  assert.equal(replacement.available.version, newer)
+  assert.equal(replacement.installation.phase, "idle")
+  assert.equal(replacement.pendingOffer, true)
+  assert.equal(api.updateStore.ready(), "")
+  assert.equal((await bridge.installUpdate(newer)).installation.version, newer)
+  assert.equal(api.updateStore.ready(), newer)
 })
 
 test("withdrawn release clears the retry action but cannot re-enable a failed automatic install", async (t) => {

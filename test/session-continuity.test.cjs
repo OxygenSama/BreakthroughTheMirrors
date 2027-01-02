@@ -449,6 +449,80 @@ for (const mode of [
   })
 }
 
+test("a blocked sign-out keeps the owner available for retry without exposing local paths", async (t) => {
+  const p = fixture(async () => assert.fail("no upstream call expected"))
+  let locked = true
+  let clears = 0
+  let stored = true
+  const { app, post } = await serve(t, p, {
+    onSession(value) {
+      if (value === null && locked)
+        throw new Error("EACCES private-file-location")
+      stored = !!value
+    },
+    async clearOfficialSession() {
+      clears++
+      if (!locked)
+        throw new Error("private-browser-location")
+    },
+  })
+  const blocked = await post("logout")
+  assert.equal(blocked.ok, false)
+  const { error } = await blocked.json()
+  assert.match(error, /重新退出/)
+  assert.doesNotMatch(error, /private-file-location/)
+  assert.equal(app.state().profile.id, "7")
+  assert.equal(stored, true)
+  assert.equal(clears, 1)
+  locked = false
+  const retry = await post("logout")
+  assert.equal(retry.ok, true)
+  const { warning } = await retry.json()
+  assert.match(warning, /官方页面/)
+  assert.doesNotMatch(warning, /private-browser-location/)
+  assert.equal(clears, 2)
+  assert.equal(stored, false)
+  assert.equal(app.state().profile, null)
+  assert.equal((await post("session/check")).status, 401)
+})
+
+test("a local session write failure does not undo a confirmed check-in or stop the next save", async (t) => {
+  let count = 0
+  const p = fixture(async (url) => {
+    if (url.endsWith(identity))
+      return user()
+    count++
+    return Response.json({
+      code: 0,
+      data: { lessonToken: "example" },
+    })
+  })
+  let locked = true
+  const saved = []
+  const { app, post } = await serve(t, p, {
+    onSession(value) {
+      if (locked)
+        throw new Error("EACCES private-file-location")
+      saved.push(value)
+    },
+  })
+  const record = () => post("checkin", { id: "42", owner: "7" }).then(res => res.json())
+  assert.deepEqual(await record(), { accepted: true })
+  assert.equal(app.state().sessionRestore.saveFailed, true)
+  assert.equal(app.flushPendingSaves(), false)
+  assert.equal(app.canRestart(), false)
+  assert.deepEqual(await record(), { accepted: true })
+  assert.equal(count, 1)
+  locked = false
+  assert.equal(app.flushPendingSaves(), true)
+  assert.ok(!app.state().sessionRestore.saveFailed)
+  assert.equal(count, 1)
+  assert.equal((await post("session/check")).status, 200)
+  assert.ok(!app.state().sessionRestore.saveFailed)
+  assert.equal(saved.at(-1).checkins[0].id, "42")
+  locked = true
+})
+
 test("read-only frames skip credential persistence while rotations and check-in changes are saved", async (t) => {
   const p = fixture(async (url) => {
     if (url.endsWith(identity))

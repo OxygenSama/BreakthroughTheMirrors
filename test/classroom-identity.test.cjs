@@ -160,6 +160,7 @@ async function service(t, { submit = "on", solve, desktopAlerts } = {}) {
     })
   return {
     ...fixture,
+    canRestart: app.canRestart,
     calls,
     api,
     state,
@@ -167,6 +168,73 @@ async function service(t, { submit = "on", solve, desktopAlerts } = {}) {
     automatic,
   }
 }
+
+test("leaving cancels pending classroom timers before a restart is considered", async (t) => {
+  const { p, automatic, api, posts, canRestart } = await service(t, { submit: "5min" })
+  t.mock.timers.enable({
+    apis: ["setTimeout"],
+  })
+  p.handle(publish())
+  assert.equal((await automatic()).status, 200)
+  assert.equal(canRestart(), false)
+  assert.equal((await api("leave", {})).status, 200)
+  assert.equal(canRestart(), true)
+  t.mock.timers.tick(300000)
+  assert.equal(canRestart(), true)
+  assert.deepEqual(posts, [])
+})
+
+test("browser deck preference is scoped to the current account and room", async (t) => {
+  const { p, api, state } = await service(t)
+  const follow = body => api("room/follow", body)
+  assert.equal((await follow({ followTeacher: "no" })).status, 400)
+  assert.equal((await follow({ followTeacher: false })).status, 200)
+  assert.equal((await follow({ owner: "other", followTeacher: true })).status, 409)
+  assert.equal((await follow({ lessonId: "old", followTeacher: true })).status, 409)
+  await p.presentation("B")
+  p.handle({ op: "slidenav", pres: "A", si: 2 })
+  await turn()
+  assert.equal(state().presentationId, "B")
+  assert.equal(state().teacherPresentationId, "A")
+  assert.equal(state().teacherPage, 1)
+  assert.equal((await follow({ followTeacher: true })).status, 200)
+  p.handle({ op: "slidenav", pres: "A", si: 1 })
+  await turn()
+  assert.equal(state().presentationId, "A")
+  assert.equal(state().teacherPage, 0)
+})
+
+test("resuming follow cannot replace a newer teacher frame with a late download", async (t) => {
+  const { p, api, state, decks } = await service(t)
+  await p.presentation("B")
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const reads = []
+  p.fetchPresentation = async (_, id) => {
+    reads.push(id)
+    entered.resolve()
+    await release.promise
+    return decks.get(id)
+  }
+  const resume = () => api("presentation", { id: "A", following: true })
+  const loading = resume()
+  try {
+    await Promise.race([entered.promise, loading])
+    p.handle({ op: "slidenav", pres: "B", si: 1 })
+  }
+  finally {
+    release.resolve()
+  }
+  assert.equal((await loading).status, 200)
+  assert.equal(state().teacherPresentationId, "B")
+  assert.equal(state().presentationId, "B")
+  // If the frame beat the HTTP request, there is nothing left to download.
+  assert.equal((await resume()).status, 200)
+  assert.deepEqual(reads, ["A"])
+  assert.equal(state().presentationId, "B")
+  assert.equal((await api("presentation", { id: "A" })).status, 200)
+  assert.equal(state().presentationId, "A")
+})
 
 test("switching same-number previews separates model results and returning to the first preview restores it", async (t) => {
   const { p, api, state, calls, current, automatic, posts } = await service(t)

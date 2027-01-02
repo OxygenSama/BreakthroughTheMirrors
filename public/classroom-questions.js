@@ -74,29 +74,67 @@
     )
   }
 
+  function fillChoices(content) {
+    if (!content.startsWith("A"))
+      return
+    // Scan labels once. A missing option must not retry every split of a long space run.
+    const labels = []
+    for (const label of content.matchAll(/(?:^|\s)([A-Z])([.)、．）]|(?=\s))/g)) {
+      const index = label[1].charCodeAt(0) - 65
+      if (index === labels.length)
+        labels.push(label)
+      // Prefer an explicit "B." to a single letter in the previous choice, e.g. "vitamin B".
+      else if (index === labels.length - 1 && label[2] && !labels[index][2])
+        labels[index] = label
+      else if (label[2])
+        return
+    }
+    if (labels.length < 2 || labels[0].index !== 0)
+      return
+    const choices = labels.map((label, index) =>
+      content.slice(label.index + label[0].length, labels[index + 1]?.index).trim(),
+    )
+    if (choices.every(Boolean))
+      return choices
+  }
+
   function fillQuestion(problem) {
     const body = problem.body || ""
-    const markers = [
-      ...body.matchAll(/(?:^|\s)(?:\d+[.)、]?\s+)?\[\s*(?:blank|空)\s*(\d{1,2})\s*\]/gi),
-    ]
+    const markers = []
+    let highest = 0
+    for (const marker of body.matchAll(/\[\s*(?:blank|空)\s*(\d{1,2})\s*\]/gi)) {
+      const number = Number(marker[1])
+      const previous = markers.at(-1)
+      const offset = previous?.end ?? 0
+      const end = marker.index + marker[0].length
+      // Some slides repeat the item number before each blank, e.g. "1 [Blank 1]".
+      // Keep bare numbers in prose and equations unless a list of choices starts here.
+      const prefix = /(?:^|\s)(\d{1,2})([.)、．）]?)$/.exec(body.slice(offset, marker.index).trimEnd())
+      const list = previous?.numbered ?? /^A[.)、．）\s]/.test(body.slice(end).trimStart())
+      const numbered = !!prefix && Number(prefix[1]) === number && (!!prefix[2] || list)
+      markers.push({
+        number,
+        numbered,
+        start: numbered
+          ? offset + prefix.index
+          : marker.index,
+        end,
+      })
+      highest = Math.max(highest, number)
+    }
     const blanks
       = Number.isInteger(problem.blankCount) && problem.blankCount > 0
         ? problem.blankCount
-        : markers.length
-          ? Math.max(...markers.map(marker => Number(marker[1])))
-          : 0
+        : highest
     const intro = markers.length
-      ? body.slice(0, markers[0].index).trim()
+      ? body.slice(0, markers[0].start).trim()
       : body
     const parts = markers.map((marker, index) => {
-      const content = body.slice(marker.index + marker[0].length, markers[index + 1]?.index).trim()
-      const choices = content.match(
-        /^A[.)、]?\s+(.+?)\s+B[.)、]?\s+(.+?)\s+C[.)、]?\s+(.+?)\s+D[.)、]?\s+(.+)$/s,
-      )
+      const content = body.slice(marker.end, markers[index + 1]?.start).trim()
       return {
-        number: Number(marker[1]),
+        number: marker.number,
         content,
-        choices: choices?.slice(1),
+        choices: fillChoices(content),
       }
     })
     return { intro, parts, blanks }

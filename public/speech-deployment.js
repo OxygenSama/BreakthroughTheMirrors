@@ -132,10 +132,10 @@
         source = "homework"
       paint()
     }
-    async function refresh() {
+    async function refresh({ verify = false } = {}) {
       const previous = live
       try {
-        sync(await api("/speech-deployment"))
+        sync(await api(verify ? "/speech-deployment?verify=1" : "/speech-deployment"))
       }
       catch (error) {
         if (previous === live && error?.name !== "AbortError" && error?.code !== "aborted")
@@ -144,7 +144,7 @@
       }
     }
     async function offer(valid) {
-      await refresh()
+      await refresh({ verify: true })
       if (!valid() || !live?.available || live.ready || live.phase === "deploying" || source)
         return false
       source = "course"

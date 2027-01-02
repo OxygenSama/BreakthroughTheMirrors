@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/OxygenSama/BreakthroughTheMirrors/releases/tag/v1.1.0"><img alt="破镜 1.1.0 正式版" src="https://img.shields.io/badge/正式版-v1.1.0-3776ad"></a>
-  <img alt="源码版本 1.1.1" src="https://img.shields.io/badge/源码-v1.1.1-64748b">
+  <img alt="源码版本 1.1.7" src="https://img.shields.io/badge/源码-v1.1.7-64748b">
   <img alt="Windows 10 及以上 x64" src="https://img.shields.io/badge/Windows-10%2B%20x64-2879bf">
   <a href="LICENSE"><img alt="许可 仅限非商业用途" src="https://img.shields.io/badge/许可-仅限非商业用途-397e75"></a>
 </p>
@@ -70,7 +70,9 @@ npm.cmd start
 
 用 `npm.cmd run restart:dev` 重启开发版。要直接回到作业列表，运行 `npm.cmd run restart:dev -- --homework`。有任务在运行、正在编辑试卷或设置尚未保存时，命令会保留当前窗口。
 
-运行测试用 `npm.cmd test`。制作安装包需要 NSIS 3，安装后运行 `npm.cmd run build:installer`。
+运行测试用 `npm.cmd test`。在已安装依赖的源码目录，分别运行 `npm.cmd run build:main` 和 `npm.cmd run build:renderer`，再用 `node dist/desktop/server.cjs` 验证本地服务和页面。两条构建命令共用 `dist/desktop/`，产物仍依赖项目的 `node_modules/`。
+
+发版前用 `npm.cmd run check:release` 检查 Git 暂存区中的源码和资源。制作安装包需要干净的工作区和 NSIS 3，运行 `npm.cmd run build:installer`。
 
 </details>
 

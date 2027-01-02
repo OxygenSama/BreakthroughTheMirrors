@@ -172,6 +172,12 @@
   }
   function resolveHomeworkPolicy(settings, owner, course) {
     const policy = resolvePolicy(settings, owner, course)
+    if (policy.submit && !["on", "immediate", "2min"].includes(policy.submitMode)) {
+      policy.submit = false
+      policy.submitDelayMs = 0
+      policy.submitMode = "off"
+      policy.invalidSubmitMode = true
+    }
     if (!policy.autoStart) {
       return {
         ...policy,

@@ -2230,17 +2230,14 @@ main.official-active,
   height: 27px;
 }
 #official-course-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.official-toolbar:has(#official-homework-hint:not([hidden])) {
-  flex-wrap: wrap;
-}
-.official-toolbar:has(#official-homework-hint:not([hidden])) #official-course-title {
   flex: 1 1 12rem;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.official-toolbar:has(#official-homework-hint:not([hidden])) {
+  flex-wrap: wrap;
 }
 #official-homework-hint {
   color: var(--subtle);
@@ -2291,6 +2288,9 @@ main.official-active,
   }
 }
 @media (max-width: 55rem) {
+  #official-course-title {
+    flex-basis: 0;
+  }
   #official-homework-hint {
     order: 1;
     flex-basis: 100%;

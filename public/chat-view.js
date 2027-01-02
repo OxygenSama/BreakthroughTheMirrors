@@ -6,41 +6,132 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;")
-  const imageUrls = text =>
-    [
-      ...String(text || "").matchAll(
-        /!\[[^\]]*\]\((https:\/\/[^\s)]+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+)\)/g,
-      ),
-    ].map(m => m[1])
-  function figure(url, name = "AI 生成的图片") {
-    if (
-      typeof url !== "string"
-      || (!/^https:\/\/[^\s<>"']+$/.test(url)
-        && !/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url))
-    ) {
-      return ""
+  // Keep the original slices for image caching. A streamed fence is code from
+  // the moment it opens, even before its matching closing line arrives.
+  function blocks(value) {
+    const text = String(value || "")
+    const parts = []
+    let start = 0
+    let fence = ""
+    let body = 0
+    for (const line of text.matchAll(/^[ \t]*(`{3,}|~{3,})([^\n]*)/gm)) {
+      const [, marker, rest] = line
+      const end = line.index + line[0].length
+      if (!fence) {
+        if (marker[0] === "`" && rest.includes("`"))
+          continue
+        if (line.index > start) {
+          parts.push({
+            source: text.slice(start, line.index),
+          })
+        }
+        start = line.index
+        fence = marker
+        body = end + 1
+      }
+      else if (marker.startsWith(fence) && !rest.trim()) {
+        parts.push({
+          source: text.slice(start, end),
+          code: text.slice(body, line.index),
+          closed: true,
+        })
+        start = end
+        fence = ""
+      }
     }
+    if (start < text.length) {
+      parts.push({
+        source: text.slice(start),
+        code: fence
+          ? text.slice(body)
+          : undefined,
+      })
+    }
+    return parts
+  }
+  function* links(text) {
+    const pattern = /`[^`\n]+`|(!?)\[([^\]\n]*)\]\((?=https?:\/\/|data:image\/)/g
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+      if (match[1] === undefined)
+        continue
+      const start = pattern.lastIndex
+      let depth = 0
+      for (let i = start; i < text.length && !/\s/.test(text[i]); i++) {
+        if (text[i] === "\\" && /[()\\]/.test(text[i + 1])) {
+          i++
+          continue
+        }
+        if (text[i] === "(")
+          depth++
+        if (text[i] !== ")")
+          continue
+        if (depth > 0) {
+          depth--
+          continue
+        }
+        const url = text.slice(start, i).replace(/\\([()\\])/g, "$1")
+        pattern.lastIndex = i + 1
+        yield {
+          index: match.index,
+          end: i + 1,
+          image: !!match[1],
+          label: match[2],
+          url,
+        }
+        break
+      }
+    }
+  }
+  function mapLinks(text, replace) {
+    let result = ""
+    let at = 0
+    for (const link of links(text)) {
+      result += text.slice(at, link.index) + replace(text.slice(link.index, link.end), link)
+      at = link.end
+    }
+    return result + text.slice(at)
+  }
+  function mapImages(text, replace) {
+    return blocks(text).map(({ source, code }) => {
+      if (code !== undefined)
+        return source
+      return mapLinks(source, (tag, { image, url }) => image && validImageURL(url)
+        ? replace(tag, url)
+        : tag)
+    }).join("")
+  }
+  function imageUrls(text) {
+    const urls = []
+    mapImages(text, (tag, url) => {
+      urls.push(url)
+      return tag
+    })
+    return urls
+  }
+  function removeImage(text, cached) {
+    return mapImages(text, (tag, url) => url === cached
+      ? ""
+      : tag)
+  }
+  function validImageURL(url) {
+    return typeof url === "string" && (/^https:\/\/[^\s<>"']+$/.test(url)
+      || /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url))
+  }
+  function figure(url, name = "AI 生成的图片") {
+    if (!validImageURL(url))
+      return ""
     return `<figure class="chat-image"><img src="${escape(url)}" alt="${escape(name)}" loading="lazy" referrerpolicy="no-referrer" draggable="false"></figure>`
   }
   const inline = text =>
     escape(text)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-  function rich(text) {
-    const regex
-      = /(!?)\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+)\)/g
-    let output = ""
-    let at = 0
-    for (const m of text.matchAll(regex)) {
-      output += inline(text.slice(at, m.index))
-      if (m[1])
-        output += figure(m[3], m[2] || "AI 生成的图片")
-      else if (/^https?:\/\//.test(m[3]))
-        output += `<a href="${escape(m[3])}" target="_blank" rel="noopener noreferrer">${inline(m[2] || m[3])}</a>`
-      else output += inline(m[0])
-      at = m.index + m[0].length
-    }
-    return output + inline(text.slice(at))
+  function renderLink(tag, { image, label, url }) {
+    if (image)
+      return figure(url, label || "AI 生成的图片")
+    if (/^https?:\/\//.test(url))
+      return `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${inline(label || url)}</a>`
+    return inline(tag)
   }
 
   function svgPreview(code) {
@@ -107,24 +198,27 @@
     const cells = value.replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
     return cells.map(cell => cell.trim().replace(/\\\|/g, "|"))
   }
-  function markdown(text) {
-    const tokens = []
+  function renderBlock({ source, code, closed }) {
+    if (code === undefined)
+      return prose(source)
+    const preview = closed && svgPreview(code.trim())
+    const body = `<pre><code>${escape(code)}</code></pre>`
+    return preview
+      ? `${preview}<details class="chat-svg-source"><summary>查看 SVG 代码</summary>${body}</details>`
+      : body
+  }
+  const markdown = text => blocks(text).map(renderBlock).join("")
+  function prose(text) {
+    const tokens = new Map()
     const nonce = Math.random().toString(36).slice(2)
     const token = (html) => {
-      const key = `\uE000CHAT${nonce}_${tokens.length}\uE001`
-      tokens.push([key, html])
+      const key = `\uE000CHAT${nonce}_${tokens.size}\uE001`
+      tokens.set(key, html)
       return key
     }
-    const codeBlock = code => `<pre><code>${escape(code)}</code></pre>`
-    let source = String(text || "")
-    source = source.replace(/^\s*```[^\n]*\n([\s\S]*?)^\s*```\s*$/gm, (_all, code) => {
-      const preview = svgPreview(code.trim())
-      return token(
-        preview
-          ? `${preview}<details class="chat-svg-source"><summary>查看 SVG 代码</summary>${codeBlock(code)}</details>`
-          : codeBlock(code),
-      )
-    })
+    // An escaped pair of parentheses in a URL is not an inline formula.
+    // Keep whole links out of both KaTeX and table-cell parsing.
+    let source = mapLinks(text, (tag, link) => token(renderLink(tag, link)))
     source = source.replace(/`([^`\n]+)`/g, (_all, code) => token(`<code>${escape(code)}</code>`))
     const katex
       = root.katex || (typeof module === "object" && module.exports
@@ -152,8 +246,6 @@
       source = source.replace(/\\\(([\s\S]*?)\\\)|\$([^$\n]+)\$/g, (_m, a, b) =>
         math(a ?? b, false))
     }
-    let code = false
-    let lines = []
     const output = []
     let list = false
     const endList = () => {
@@ -165,24 +257,11 @@
     const input = source.split(/\r?\n/)
     for (let i = 0; i < input.length; i++) {
       const line = input[i]
-      if (/^\s*```/.test(line)) {
-        endList()
-        if (code) {
-          output.push(codeBlock(lines.join("\n")))
-          lines = []
-        }
-        code = !code
-        continue
-      }
-      if (code) {
-        lines.push(line)
-        continue
-      }
       if (/^\s*>/.test(line)) {
         endList()
         const quote = []
         while (i < input.length && /^\s*>/.test(input[i]))
-          quote.push(rich(input[i++].replace(/^\s*>\s?/, "")))
+          quote.push(inline(input[i++].replace(/^\s*>\s?/, "")))
         i--
         output.push(`<blockquote>${quote.join("<br>")}</blockquote>`)
         continue
@@ -213,7 +292,7 @@
                 tag === "th"
                   ? " scope=\"col\""
                   : ""
-              }>${rich(cell)}</${tag}>`
+              }>${inline(cell)}</${tag}>`
             })
             .join("")}</tr>`
         const rows = []
@@ -243,32 +322,30 @@
           output.push("<ul>")
           list = true
         }
-        output.push(`<li>${rich(item[1])}</li>`)
+        output.push(`<li>${inline(item[1])}</li>`)
       }
       else {
         endList()
         if (heading) {
           const tag = `h${Math.min(heading[1].length + 2, 6)}`
-          output.push(`<${tag}>${rich(heading[2])}</${tag}>`)
+          output.push(`<${tag}>${inline(heading[2])}</${tag}>`)
         }
         else if (line.trim()) {
-          output.push(`<div class="chat-paragraph">${rich(line)}</div>`)
+          output.push(`<div class="chat-paragraph">${inline(line)}</div>`)
         }
       }
     }
     endList()
-    if (code)
-      output.push(codeBlock(lines.join("\n")))
-    let result = output.join("")
-    for (const [key, html] of tokens) result = result.split(key).join(html)
-    return result
+    return output.join("").replace(/\uE000CHAT[a-z0-9]+_\d+\uE001/g, key => tokens.get(key) ?? key)
   }
   function sourcesMarkdown(sources) {
     return (sources || [])
       .filter(s => s && typeof s.url === "string" && /^https?:\/\/[^\s<>"']+$/.test(s.url))
       .map(
         s =>
-          `- [${String(s.title || s.url).replace(/[[\]\\\r\n]/g, " ")}](${s.url.replace(/[()]/g, c => encodeURIComponent(c))})`,
+          `- [${String(s.title || s.url).replace(/[[\]\\\r\n]/g, " ")}](${s.url.replace(/[()]/g, c => c === "("
+            ? "%28"
+            : "%29")})`,
       )
       .join("\n")
   }
@@ -323,7 +400,11 @@
     }</aside>`
   }
   function assistant(message, { sourcesExpanded = false } = {}) {
-    let content = message.content || ""
+    const parts = blocks(message.content)
+    const last = parts.at(-1)
+    const content = last?.code === undefined
+      ? last?.source || ""
+      : ""
     let links = sourceLinks(Array.isArray(message.sources)
       ? message.sources
       : [])
@@ -338,10 +419,10 @@
       if (entries.every(Boolean)) {
         if (!links.length)
           links = sourceLinks(entries.map(([, title, url]) => ({ title, url })))
-        content = content.slice(0, index)
+        last.source = content.slice(0, index)
       }
     }
-    return markdown(content) + sourceMarkup(links, sourcesExpanded)
+    return parts.map(renderBlock).join("") + sourceMarkup(links, sourcesExpanded)
   }
   function title(text) {
     return (
@@ -373,7 +454,7 @@
       if (!item || typeof item !== "object")
         throw new Error(interrupted)
       if (item.error)
-        throw new Error(item.error)
+        throw Object.assign(new Error(item.error), { requestTooLarge: item.requestTooLarge === true })
       if (typeof item.delta === "string")
         onDelta(item.delta)
       if (Array.isArray(item.images))
@@ -420,6 +501,7 @@
     readStream,
     figure,
     imageUrls,
+    removeImage,
     title,
   }
   if (typeof module === "object" && module.exports)

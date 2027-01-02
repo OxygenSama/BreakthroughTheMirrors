@@ -84,8 +84,8 @@
 !/tsconfig.base.json
 !/tsconfig.node.json
 !/tsconfig.renderer.json
-!/tsdown.config.ts
-!/vite.config.ts
+!/tsdown.config.mts
+!/vite.config.mts
 node_modules/
 data/
 log/

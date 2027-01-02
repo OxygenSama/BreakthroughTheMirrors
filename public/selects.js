@@ -3,7 +3,6 @@
   let opened = null
   let closing = null
   let revision = 0
-  let contextRevision = 0
   let pendingButton = null
   const duration = value => (matchMedia("(prefers-reduced-motion: reduce)").matches
     ? 0
@@ -130,24 +129,23 @@
         item.onclick = async () => {
           if (opened?.menu !== menu)
             return
-          const value = option.value
-          const context = contextRevision
           const exit = dismiss()
           const request = revision
-          await exit // Finish on the old theme, then commit the new mode after the menu is gone.
+          // Bind the choice to the current course, thread and account now.
+          // Only focus restoration needs to wait for the menu animation.
           if (
-            context !== contextRevision
-            || !select.isConnected
+            !select.isConnected
+            || !select.contains(option)
             || select.matches(":disabled")
-            || !Array.from(select.options).some(
-              candidate => candidate.value === value && !candidate.disabled && !candidate.hidden,
-            )
+            || option.disabled
+            || option.hidden
           ) {
             return
           }
-          select.value = value
+          select.value = option.value
           select.dispatchEvent(new Event("change", { bubbles: true }))
           sync()
+          await exit
           focusTrigger(button, request)
         }
         items.append(item)
@@ -183,9 +181,19 @@
       button.setAttribute("aria-expanded", "true")
       window.pojingMotion.animateMenu(menu, true, duration(200))
       const options = [...items.children].filter(item => !item.disabled)
-      ;(options.find(x => x.getAttribute("aria-selected") === "true") || options[0])?.focus({
-        preventScroll: true,
-      })
+      function focusOption(item) {
+        if (!item)
+          return
+        item.focus({ preventScroll: true })
+        // Keep the page and dialog still. Show the start of a label taller than the menu.
+        const bounds = items.getBoundingClientRect()
+        const row = item.getBoundingClientRect()
+        if (row.top < bounds.top || row.height > bounds.height)
+          items.scrollTop += row.top - bounds.top
+        else if (row.bottom > bounds.bottom)
+          items.scrollTop += row.bottom - bounds.bottom
+      }
+      focusOption(options.find(x => x.getAttribute("aria-selected") === "true") || options[0])
       menu.onkeydown = (event) => {
         if (event.key === "Escape") {
           event.preventDefault()
@@ -208,7 +216,7 @@
           index = options.length - 1
         else return
         event.preventDefault()
-        options[index].focus({ preventScroll: true })
+        focusOption(options[index])
       }
     }
     button.onclick = open
@@ -248,9 +256,9 @@
     true,
   )
   window.syncSelects = sync
-  window.closeSelects = ({ invalidate = false } = {}) => {
-    if (invalidate)
-      contextRevision++
+  window.closeSelects = (root) => {
+    if (root && !root.contains(pendingButton || opened?.button || closing?.menu))
+      return Promise.resolve()
     return dismiss(true)
   }
 })()

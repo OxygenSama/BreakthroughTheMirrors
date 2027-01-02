@@ -501,6 +501,74 @@ test("an install joining a pending check still targets the version visible befor
   assert.equal(f.calls.length, 1)
 })
 
+test("a stale click cannot promote an automatic lookup to an explicit installation", async (t) => {
+  const lookup = Promise.withResolvers()
+  const current = release("0.2.254")
+  const f = fixture(t, {
+    initial: { available: current, autoInstall: false },
+    check: () => lookup.promise,
+    prepare: () => assert.fail("stale click must not install"),
+  })
+  const manager = f.create()
+  manager.start()
+  await f.advance(1000)
+  const stale = manager.installNow("0.2.253")
+  manager.setEnabled(false)
+  assert(f.calls[0].signal.aborted)
+  assert.equal((await stale).checking, false)
+  lookup.resolve(current)
+  await flush()
+  assert.equal(manager.state().enabled, false)
+  assert.equal(f.timers.size, 0)
+})
+
+test("an unseen offer survives a failed acknowledgement without repeated announcements while running", async (t) => {
+  const available = release("0.2.254")
+  const f = fixture(t, {
+    initial: { autoInstall: false },
+    check: () => available,
+    prepare: () => ({ offer: true }),
+  })
+  const first = f.create()
+  first.start()
+  await f.advance(1000)
+  assert.equal(first.state().pendingOffer, true)
+  assert.equal(f.stored.notifiedVersion, "")
+  f.writeError = new Error("storage")
+  first.confirmOffer(available.version)
+  assert.equal(first.state().pendingOffer, true)
+  f.writeError = null
+  await f.advance(DAY)
+  assert.equal(f.events.filter(event => event.notify).length, 1)
+  first.stop()
+  const second = f.create()
+  second.start()
+  assert.equal(second.state().pendingOffer, true)
+  second.confirmOffer(available.version)
+  assert.equal(f.stored.notifiedVersion, available.version)
+  second.stop()
+  const third = f.create()
+  third.start()
+  assert(!third.state().pendingOffer)
+  await f.advance(DAY)
+  assert.equal(f.events.filter(event => event.notify).length, 1)
+})
+
+test("a successful update that started before the last schedule write counts as a completed check", (t) => {
+  const f = fixture(t, {
+    initial: {
+      available: release("0.2.229"),
+      lastAttemptAt: baseTime - MINUTE,
+      inProgress: true,
+    },
+  })
+  const manager = f.create("0.2.229")
+  manager.start()
+  assert.equal(manager.state().error, "")
+  assert.equal(manager.state().nextCheckAt, baseTime - MINUTE + DAY)
+  assert.equal(manager.state().available, null)
+})
+
 test("explicit installation joins a pending manual check with scheduling off", async (t) => {
   const result = Promise.withResolvers()
   const installs = []
@@ -655,6 +723,9 @@ test("version notifications are idempotent on restart and installing a release c
   const result = await first.checkNow()
   result.available.url = "https://untrusted.invalid"
   assert.equal(first.state().available.version, "0.2.230")
+  assert.equal(first.state().pendingOffer, true)
+  assert.equal(f.stored.notifiedVersion, "")
+  first.confirmOffer(result.available.version)
   assert.equal(f.stored.notifiedVersion, "0.2.230")
   first.stop()
   const next = f.create()
@@ -671,7 +742,7 @@ test("version notifications are idempotent on restart and installing a release c
   assert.equal(f.stored.notifiedVersion, "")
 })
 
-test("a new version is announced only after its notification watermark is persisted", async (t) => {
+test("a new release is announced only after saving it, and acknowledged after display", async (t) => {
   const available = release("0.2.229")
   const f = fixture(t, {
     check: () => available,
@@ -687,6 +758,8 @@ test("a new version is announced only after its notification watermark is persis
   f.writeError = null
   await manager.checkNow()
   await manager.checkNow()
+  assert.equal(f.stored.notifiedVersion, "")
+  manager.confirmOffer(available.version)
   assert.equal(f.stored.notifiedVersion, available.version)
   assert.equal(f.events.filter(event => event.notify).length, 1)
 })

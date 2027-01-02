@@ -167,6 +167,9 @@ test("packaging selects only audited application files and omits tests and publi
       "public/index.html",
       "public/app.js",
       "lib/update-key.cjs",
+      "lib/homework-store.cjs",
+      "lib/homework-persistence.cjs",
+      "lib/speech-cache.cjs",
       "scripts/publisher.cjs",
       "test/fixture.cjs",
       "docs/logo.png",
@@ -189,7 +192,12 @@ test("packaging selects only audited application files and omits tests and publi
     ...appFiles(files).keys(),
   ], [
     ...files.keys(),
-  ].slice(0, 8))
+  ].slice(0, 11))
+  for (const name of ["lib/homework-store.cjs", "lib/homework-persistence.cjs", "lib/speech-cache.cjs"]) {
+    const incomplete = new Map(files)
+    incomplete.delete(name)
+    assert.throws(() => appFiles(incomplete), /资源不完整/)
+  }
   const noLicense = new Map(files)
   noLicense.delete("LICENSE")
   assert.throws(() => appFiles(noLicense), /资源不完整/)
@@ -313,4 +321,34 @@ test("malformed state, path injection and a failed state save never launch an un
   assert.throws(() => current.install("1.0.1", create()), { code: "storage" })
   assert.equal(store().start().version, "1.0.0")
   assert.equal(current.ready(), "")
+})
+
+test("an inaccessible version index cannot discard the last healthy build or re-enable a failed trial", (t) => {
+  const { root, store, valid } = fixture(t)
+  valid("1.0.1")
+  const current = store()
+  const active = current.start()
+  current.install("1.0.2", create("1.0.2"))
+  assert.equal(store().start().trial, true)
+  assert.equal(store().start().failed, "1.0.2")
+  const file = path.join(root, "versions.json")
+  const before = fs.readFileSync(file)
+  const read = fs.readFileSync
+  let failures = 1
+  const locked = t.mock.method(fs, "readFileSync", (name, ...args) => {
+    if (name === file && failures-- > 0)
+      throw Object.assign(new Error("busy"), { code: "EBUSY" })
+    return read(name, ...args)
+  })
+  assert.equal(store().start().version, "1.0.1")
+  failures = Infinity
+  const unavailable = store()
+  unavailable.start()
+  assert.throws(() => unavailable.install("1.0.2", create("1.0.2")), { code: "storage" })
+  locked.mock.restore()
+  assert.deepEqual(fs.readFileSync(file), before)
+  assert.deepEqual(fs.readFileSync(active.archive), bytes)
+  const recovered = store().start()
+  assert.equal(recovered.version, "1.0.1")
+  assert.equal(recovered.failed, "1.0.2")
 })

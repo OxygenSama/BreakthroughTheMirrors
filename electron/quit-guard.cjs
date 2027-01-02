@@ -18,7 +18,7 @@ async function awaitSaveResult(save, timeoutMs = 12000) {
 
 // before-quit is synchronous. Cancel the first request, keep the local service
 // alive while the renderer persists the current owner’s drafts, then quit once.
-function createQuitGuard({ getWindow, quit, confirmDiscard, timeoutMs }) {
+function createQuitGuard({ getWindow, quit, confirmDiscard, flush = () => true, canQuit = () => true, timeoutMs }) {
   let approved = false
   let pending = false
   function finish() {
@@ -32,7 +32,7 @@ function createQuitGuard({ getWindow, quit, confirmDiscard, timeoutMs }) {
       return await awaitSaveResult(
         () =>
           window.webContents.executeJavaScript(
-            "typeof window.pojingFlushChatDrafts === \"function\" && window.pojingFlushChatDrafts()",
+            "window.pojingPrepareQuit?.() ?? false",
           ),
         timeoutMs,
       )
@@ -43,9 +43,16 @@ function createQuitGuard({ getWindow, quit, confirmDiscard, timeoutMs }) {
   }
   async function settle(window) {
     try {
-      const saved = await save(window)
-      if (saved || window.isDestroyed() || (await confirmDiscard(window)))
+      const rendererSaved = await save(window)
+      let recordsSaved = false
+      try {
+        recordsSaved = await awaitSaveResult(flush, timeoutMs)
+      }
+      catch {} // A failed local commit still requires a discard decision.
+      if ((rendererSaved && recordsSaved && canQuit()) || window.isDestroyed()
+        || (await confirmDiscard(window, { rendererSaved, recordsSaved }))) {
         finish()
+      }
     }
     catch {
       // Keep running if the user cannot be asked about a failed save.

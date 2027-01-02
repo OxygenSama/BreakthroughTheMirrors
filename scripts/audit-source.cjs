@@ -40,7 +40,7 @@ const assets = new Map([
   ],
 ])
 const allowed
-  = /^(?:\.git(?:ignore|attributes)|LICENSE|README\.md|AGENTS\.md|docs\/使用说明\.md|启动最新版\.vbs|package(?:-lock)?\.json|eslint\.config\.ts|commitlint\.config\.ts|\.husky\/(?:pre-commit|commit-msg)|tsconfig(?:\.base|\.node|\.renderer)?\.json|tsdown\.config\.ts|vite\.config\.ts|migration\/(?:README\.md|assets\/[\w.-]+\.(?:png|jpg|webp|svg|yml|cjs)|plans\/[\w.-]+\.md)|server\.cjs|scripts\/windows-installer\.nsi|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/
+  = /^(?:\.git(?:ignore|attributes)|LICENSE|README\.md|AGENTS\.md|docs\/使用说明\.md|启动最新版\.vbs|package(?:-lock)?\.json|eslint\.config\.ts|commitlint\.config\.ts|\.husky\/(?:pre-commit|commit-msg)|tsconfig(?:\.base|\.node|\.renderer)?\.json|(?:tsdown|vite)\.config\.mts|migration\/(?:README\.md|assets\/[\w.-]+\.(?:png|jpg|webp|svg|yml|cjs)|plans\/[\w.-]+\.md)|server\.cjs|scripts\/windows-installer\.nsi|(?:lib|electron|scripts|test(?:\/fixtures)?)\/[\w.-]+\.cjs|native\/Vault\.cs|public\/(?:[\w-]+\.(?:css|js|html)|assets\/fonts\/(?:README\.md|[\w-]+-OFL\.txt)))$/
 const rules = [
   [
     "用户路径",
@@ -120,6 +120,13 @@ function audit() {
   }
   for (const name of [
     ...assets.keys(),
+    "lib/homework-persistence.cjs",
+    "lib/homework-store.cjs",
+    "lib/speech-cache.cjs",
+    "test/homework-store.test.cjs",
+    "test/speech-cache.test.cjs",
+    "tsdown.config.mts",
+    "vite.config.mts",
     "LICENSE",
     "native/Vault.cs",
     "public/assets/fonts/Inter-OFL.txt",

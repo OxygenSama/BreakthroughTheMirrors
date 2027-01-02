@@ -1,6 +1,42 @@
 ;(function (root) {
   "use strict"
 
+  // One course leaf can be reassigned. A matching leaf ID never outweighs
+  // two different known exam numbers, even if both papers use the same questions.
+  function examNumber(item) {
+    return (item?.type ?? item?.activityType) === 5
+      ? String(item.examId || item.resourceId || "")
+      : ""
+  }
+  function homeworkKey(item) {
+    const exam = examNumber(item)
+    return exam
+      ? `${item.courseId}:exam:${exam}`
+      : item.id
+  }
+  function sameHomework(item, other) {
+    if (item.courseId && other.courseId && String(item.courseId) !== String(other.courseId))
+      return false
+    const type = item.type ?? item.activityType
+    const otherType = other.type ?? other.activityType
+    if (type && otherType && type !== otherType)
+      return false
+    if (examNumber(item) && examNumber(other))
+      return homeworkKey(item) === homeworkKey(other)
+    return item.id === other.id || homeworkKey(item) === homeworkKey(other)
+  }
+  // Old versions could persist a course job and a classroom job independently.
+  // Both the list and the writer must honor a lost receipt in either order.
+  function jobPriority(job) {
+    if (job.submissionIssue === "uncertain")
+      return 5
+    if (job.status === "submitted")
+      return 4
+    if (job.status === "submitting")
+      return 3
+    return job.referenceOnly ? 1 : 2
+  }
+
   function answered(question, values) {
     if (!values?.length)
       return false
@@ -37,6 +73,7 @@
       ])
       const old = draft.get(id)
       let values = next?.values?.map(String) || []
+      const baseline = values
       let dirty = false
       if (!next?.locked && old?.dirty && old.shape === shape) {
         dirty = !fill || old.values.some(value => value.trim())
@@ -58,6 +95,7 @@
         id,
         shape,
         values,
+        baseline,
         locked: !!next?.locked,
         dirty,
       }
@@ -480,6 +518,10 @@
     function render(data) {
       if (!session)
         return
+      // A preview can arrive through the classroom before the course job
+      // is known. Switch to the receipt's draft before enabling any edits.
+      if (data.draftKey && drafts.get(data.draftKey) !== session)
+        open(data.draftKey)
       const { questions: list = [], responses = [], explanations = [], generatedAt } = data
       const countChanged = strip.childElementCount !== list.length
       questions = list
@@ -505,6 +547,10 @@
         return
       }
       const fill = generatedAt != null && session.generatedAt !== generatedAt
+      if (data.paperRevision && session.revision && data.paperRevision !== session.revision && !fill)
+        session.draft.clear()
+      if (data.paperRevision)
+        session.revision = data.paperRevision
       if (generatedAt != null)
         session.generatedAt = generatedAt
       rows = reconcile(questions, responses, session.draft, fill)
@@ -605,6 +651,24 @@
     })
     return {
       open,
+      markSaved(key, revision) {
+        const saved = drafts.get(key)
+        if (revision && saved?.revision === revision)
+          saved.draft.clear()
+      },
+      hasUnsaved() {
+        for (const { draft } of drafts.values()) {
+          for (const { dirty, values, baseline } of draft.values()) {
+            if (!dirty)
+              continue
+            for (let i = 0; i < Math.max(values.length, baseline.length); i++) {
+              if ((values[i] ?? "") !== (baseline[i] ?? ""))
+                return true
+            }
+          }
+        }
+        return false
+      },
       render,
       go,
       clear,
@@ -624,6 +688,10 @@
 
   const api = {
     create,
+    examNumber,
+    homeworkKey,
+    sameHomework,
+    jobPriority,
     answered,
     choose,
     reconcile,

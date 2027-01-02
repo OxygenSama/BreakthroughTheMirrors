@@ -28,6 +28,7 @@ function setup(
   let listed = []
   let downloaded = false
   let failOnce = failedSave
+  let modelAvailable = true
   const calls = []
   const platform = {
     profile: { id: "7" },
@@ -114,6 +115,7 @@ function setup(
     },
     async submitSaved(results) {
       this.beforeSubmit()
+      this.onSubmitRequested()
       submitted = structuredClone(results)
       calls.push("submit")
       return { confirmed: true }
@@ -152,7 +154,7 @@ function setup(
     random,
     speech,
     getAI: id =>
-      id === model
+      id === model && modelAvailable
         ? {
             config: { id, model: "fake" },
             async answerAssignment(_qs, transcripts) {
@@ -180,6 +182,9 @@ function setup(
     questions,
     reference,
     events,
+    removeModel() {
+      modelAvailable = false
+    },
     set official(value) {
       official = value
     },
@@ -235,6 +240,42 @@ test("default handling preserves answers and a deliberate 5% step adjusts only t
       : 1)
   }
 })
+test("a reassigned leaf retires a scheduled hand-in without treating the new exam as a receipt", async (t) => {
+  const f = setup(t)
+  Object.assign(f.item, { leafId: "11", resourceId: "93" })
+  await f.run()
+  assert.equal(f.job.status, "waiting")
+  const due = f.job.submitAt
+  f.observe([
+    { ...f.item, resourceId: "94", completed: true },
+  ])
+  f.clock = due
+  await f.runner.pump()
+  assert.equal(f.job.status, "cancelled")
+  assert.equal(f.job.submitAt, undefined)
+  assert.equal(f.submitted, undefined)
+})
+test("a manual click while the first cover is pending replaces the automatic attempt", async (t) => {
+  const f = setup(t)
+  await f.runner.pump()
+  f.observe([f.item])
+  const read = Promise.withResolvers()
+  const cover = f.exam.cover
+  f.exam.cover = () => read.promise
+  f.exam.savedAnswers = async () => new Map()
+  const automatic = f.runner.pump()
+  f.exam.cover = cover
+  const manual = f.runner.requestStart(f.item, { useAI: false, interactive: true })
+  read.resolve({
+    result: { status: 0 },
+  })
+  await Promise.all([automatic, manual])
+  await f.runner.pump()
+  assert.ok(f.job.interactive)
+  assert.equal(f.calls.filter(event => event === "start").length, 1)
+  assert.ok(!f.calls.includes("generate") && !f.written && !f.submitted)
+})
+
 test("a delayed task waits two minutes after readback and submits once under concurrent ticks in the same login", async (t) => {
   const f = setup(t, { rate: 95 })
   await f.run()
@@ -254,6 +295,29 @@ test("a delayed task waits two minutes after readback and submits once under con
   assert.deepEqual(f.submitted, f.written)
   assert.equal(f.calls.filter(x => x === "generate").length, 1)
 })
+test("an existing countdown keeps its time but closing automatic submission cancels it", async (t) => {
+  for (const mode of ["on", "off", "1min", "5min"]) {
+    const f = setup(t)
+    await f.run()
+    const due = f.job.submitAt
+    f.course.submit = mode
+    f.clock = due - 1
+    await f.runner.pump()
+    assert.equal(f.submitted, undefined)
+    if (mode === "on")
+      assert.equal(f.job.submitAt, due)
+    f.clock = due
+    await f.runner.pump()
+    assert.equal(f.job.status, mode === "on"
+      ? "submitted"
+      : "saved")
+    assert.equal(f.job.submitAt, undefined)
+    assert.equal(f.calls.filter(x => x === "submit").length, mode === "on"
+      ? 1
+      : 0)
+  }
+})
+
 test("restarting keeps verified answers without restoring a submission timer or contacting the platform", async (t) => {
   const first = setup(t, { rate: 95 })
   await first.run()
@@ -327,6 +391,16 @@ test("a deadline draw is made once and can fall at both ends of the 2–3 minute
     assert.equal(f.job.status, "submitted")
   }
 })
+test("removing a model while waiting retains saved answers without submitting them", async (t) => {
+  const f = setup(t, { submit: "2min" })
+  await f.run()
+  assert.equal(f.job.status, "waiting")
+  f.removeModel()
+  f.clock = f.job.submitAt
+  await f.runner.pump()
+  assert.equal(f.job.status, "saved")
+  assert.ok(!f.submitted)
+})
 test("a trusted assignment deadline is used when the platform reports no separate countdown", async (t) => {
   const f = setup(t, { submit: "on", seconds: null })
   f.item.deadline = f.clock + 700000
@@ -379,7 +453,7 @@ test("a late model submits after verified saving only while the earlier deadline
     assert.equal(f.calls.includes("save"), remaining > 13000)
     assert.equal(f.calls.includes("submit"), remaining > 22000)
     if (f.submitted)
-      assert.deepEqual(f.calls.slice(-2), ["save", "submit"])
+      assert.deepEqual(f.calls.slice(-4), ["read", "save", "read", "submit"])
     assert.equal(f.job.retryAt, undefined)
   }
 })
@@ -515,6 +589,77 @@ test("a save retry requires the currently visible paper revision and preserves t
   assert.equal(f.calls.filter(x => x === "generate").length, 1)
   assert.equal(f.calls.filter(x => x === "save").length, 2)
 })
+for (const type of [5, 9]) {
+  test(`type ${type} rejects a changed paper before the first generated save`, async (t) => {
+    const f = setup(t, { submit: "immediate" })
+    f.item.type = type
+    const prepare = f.exam.prepare.bind(f.exam)
+    f.exam.prepare = async (options) => {
+      const paper = structuredClone(await prepare())
+      if (f.calls.includes("generate")) {
+        assert.equal(options.readOnly, true)
+        paper.questions[0].options[0].content = "改后选项"
+      }
+      return paper
+    }
+    await f.run()
+    assert.equal(f.written, undefined)
+    assert.equal(f.submitted, undefined)
+    assert.match(f.job.message, /试卷内容已变化/)
+    assert.equal(f.job.canResume, true)
+    assert.equal(f.job.hasAnswers, false)
+    assert.equal(f.job.retryAt, undefined)
+    assert.equal(f.job.submitAt, undefined)
+  })
+
+  test(`type ${type} rechecks a saved paper after the countdown, even under concurrent ticks`, async (t) => {
+    const f = setup(t)
+    f.item.type = type
+    await f.run()
+    assert.equal(f.job.status, "waiting")
+    let checks = 0
+    f.exam.prepare = async ({ readOnly }) => {
+      assert.equal(readOnly, true)
+      checks++
+      const questions = structuredClone(f.questions)
+      questions[0].body = "相同题号下的新题"
+      return { questions }
+    }
+    f.clock = f.job.submitAt
+    await Promise.all([
+      f.runner.pump(),
+      f.runner.pump(),
+    ])
+    await f.runner.pump()
+    assert.equal(f.submitted, undefined)
+    assert.equal(checks, 1)
+    assert.equal(f.calls.filter(op => op === "save").length, 1)
+    assert.match(f.job.message, /试卷内容已变化/)
+    assert.equal(f.job.canResume, true)
+    assert.equal(f.job.savedVerified, false)
+    assert.equal(f.job.paperRevision, undefined)
+    assert.equal(f.job.submitAt, undefined)
+    assert.equal(f.job.retryAt, undefined)
+  })
+}
+test("a failed paper check or external submission at the due time never triggers a second write", async (t) => {
+  for (const submitted of [false, true]) {
+    const f = setup(t)
+    await f.run()
+    f.exam.prepare = async () => submitted
+      ? { submitted }
+      : { unavailable: true }
+    f.clock = f.job.submitAt
+    await f.runner.pump()
+    await f.runner.pump()
+    assert.equal(f.submitted, undefined)
+    assert.equal(f.job.savedVerified, true)
+    assert.equal(f.job.status, submitted ? "submitted" : "saved")
+    assert.equal(f.job.submissionIssue, submitted ? undefined : "preflight")
+    assert.equal(f.job.submitAt, undefined)
+  }
+})
+
 test("saving again never reuses answers after a change to a question with the same ID", async (t) => {
   for (const [changed, automatic] of [
     [
@@ -627,7 +772,9 @@ test("authorized listening tasks transcribe before generation and verification b
     "read",
     "transcribe",
     "generate",
+    "read",
     "save",
+    "read",
     "submit",
   ])
   assert.deepEqual(
@@ -763,7 +910,8 @@ test("old start-only preferences stay inactive and model order survives edits an
     models: ["b", "a", "d"],
   })
   const restored = new Connections(c.export())
-  const ordered = restored.status().connections.sort((a, b) => a.addedOrder - b.addedOrder)
+  const ordered = restored.status().connections
+  assert.deepEqual(restored.status().groups[0].models, ["b", "a", "d"])
   assert.deepEqual(
     ordered.map(row => row.model),
     ["a", "b", "c", "d"],

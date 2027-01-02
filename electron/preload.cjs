@@ -11,7 +11,8 @@ contextBridge.exposeInMainWorld("pojingDesktop", {
   enableUpdates: enabled => ipcRenderer.invoke("updates-enable", enabled),
   enableAutoInstall: enabled => ipcRenderer.invoke("updates-auto-install", enabled),
   checkUpdates: () => ipcRenderer.invoke("updates-check"),
-  installUpdate: () => ipcRenderer.invoke("updates-install"),
+  installUpdate: version => ipcRenderer.invoke("updates-install", version),
+  confirmUpdateOffer: version => ipcRenderer.invoke("updates-offered", version),
   restartForUpdate: () => ipcRenderer.invoke("updates-restart"),
   openRelease: () => ipcRenderer.invoke("updates-open"),
   onUpdateChange: (callback) => {

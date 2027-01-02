@@ -222,6 +222,27 @@ test("a newly detected paper keeps one delayed start when its merged exam ID rep
   assert.deepEqual((await f.scan()).readyIds, [])
 })
 
+test("a recovered course resolves its old leaf before allowing an undated classroom exam", async () => {
+  const f = fixture(["42"])
+  f.failedTodo.add("42")
+  await f.scan()
+  f.failedTodo.clear()
+  f.advance(1000)
+  const leaf = { type: 5, leaf_id: 31 }
+  f.todo.set("42", [leaf])
+  const other = classroomPaper("42", "82")
+  f.classroom.set("42", [
+    classroomPaper("42", "81"),
+    other,
+  ])
+  assert.deepEqual((await f.scan()).readyIds, [])
+  leaf.detail_resource = 81
+  other.publishedAt = Date.UTC(2026, 0, 5) + 1000
+  const linked = await f.scan()
+  assert.deepEqual(linked.existingIds, ["42:exam:81"])
+  assert.deepEqual(linked.readyIds, ["42:exam:82"])
+})
+
 test("a paper discovered by a manual page visit is never promoted to an automatic start", async () => {
   const f = fixture(["42"])
   await f.scan()

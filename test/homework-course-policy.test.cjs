@@ -3,6 +3,23 @@ const test = require("node:test")
 const { createHomeworkRunner } = require("../lib/homework-runner.cjs")
 const policy = require("../public/ai-policy.js")
 
+test("classroom-only delays never authorize homework submission", () => {
+  for (const submit of ["1min", "5min"]) {
+    const settings = {
+      courseAIPolicies: {
+        7: {
+          42: { generate: "on", autoStart: "on", submit },
+        },
+      },
+    }
+    assert.equal(policy.resolvePolicy(settings, "7", "42").submit, true)
+    const homework = policy.resolveHomeworkPolicy(settings, "7", "42")
+    assert.equal(homework.submit, false)
+    assert.equal(homework.submitMode, "off")
+    assert.equal(homework.invalidSubmitMode, true)
+  }
+})
+
 test("classroom settings remain separate and cannot silently authorize homework submissions", () => {
   const { mergeSettings } = require("../public/settings.js")
   const old = {

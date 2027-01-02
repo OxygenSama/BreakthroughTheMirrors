@@ -167,7 +167,7 @@ function scheduleAutoRefresh(intervalMs, refresh, onError) {
   }
   schedule()
 }
-const navigationPending = new WeakSet()
+let navigationPending = new WeakSet()
 function setRefreshBusy(button, busy) {
   button.setAttribute("aria-busy", String(busy))
 }
@@ -183,11 +183,12 @@ function task(fn) {
     const navigation = !!button?.matches(
       ".course-tile,[data-navigation],[data-enter],#leave,#chat-capture-slide",
     )
+    const pending = navigationPending
     const old = button?.innerHTML
     if (navigation) {
-      if (navigationPending.has(button))
+      if (pending.has(button))
         return
-      navigationPending.add(button)
+      pending.add(button)
     }
     const feedback = button && !navigation && !button.classList.contains?.("refresh-button")
     if (feedback) {
@@ -201,7 +202,7 @@ function task(fn) {
       await fn(event)
     }
     catch (error) {
-      if (error.name !== "AbortError") {
+      if (error.name !== "AbortError" && (!navigation || pending === navigationPending)) {
         toast(error.message, error.desktopReported
           ? null
           : error.desktopCode || "operation")
@@ -209,7 +210,7 @@ function task(fn) {
     }
     finally {
       if (navigation)
-        navigationPending.delete(button)
+        pending.delete(button)
       if (feedback) {
         button.disabled = false
         button.classList.remove("is-loading")
@@ -255,6 +256,8 @@ function tab(name) {
     window.pojingDesktop?.hideCourse()
   }
   $$(".page").forEach(page => page.classList.toggle("hidden", page.id !== name))
+  if (changed && name === "settings")
+    speechUI.refresh({ verify: true }).catch(() => {})
   acknowledgeHomeworkView()
   if (changed && (name === "ai-chat-page" || previous?.id === "ai-chat-page"))
     restartChatWelcome()
@@ -543,10 +546,19 @@ function render(next, { reloadAvatar = false } = {}) {
     scheduleChatSave()
   }
   const previousUser = state.profile?.id
+  if (next.sessionRestore?.saveFailed && !state.sessionRestore?.saveFailed)
+    toast("登录信息未保存，下次启动请核对账号")
+  if (next.sessionRestore?.temporary && next.profile && previousUser !== next.profile.id)
+    toast("本机记录暂时无法读取，本次登录变更不会保存")
   const previousDeck = state.lesson?.presentationId
   const classroomChanged = previousUser !== next.profile?.id || state.lesson?.id !== next.lesson?.id
   const previousEvents = classroomChanged ? null : state.lesson?.events
+  if (classroomChanged || state.lesson?.classroomId !== next.lesson?.classroomId)
+    window.closeSelects?.($("#room-tools-dialog"))
   if (classroomChanged) {
+    switchingSlides = null
+    pendingFollow = null
+    $("#follow").disabled = false
     resetClassroomRequests()
     classroomSupplements.clear()
     stemStates.clear()
@@ -570,6 +582,14 @@ function render(next, { reloadAvatar = false } = {}) {
   }
   state = next
   if (previousUser !== state.profile?.id) {
+    slideDownloading = false
+    slideDownload.textContent = "下载 PDF"
+    homeworkEpoch++
+    navigationPending = new WeakSet()
+    enteringRoom = null
+    leavingLesson = false
+    $("#leave").disabled = false
+    $("#leave").removeAttribute("aria-busy")
     if (officialHomework || homeworkOpening) {
       ++courseOpening
       homeworkOpening?.controller.abort()
@@ -581,8 +601,16 @@ function render(next, { reloadAvatar = false } = {}) {
     connectionWrite = null
     cancelConnectionTest()
     connectionDelete = null
-    if ($("#connection-delete-dialog").open)
-      dismissAnimated("#connection-delete-dialog")
+    $("#connection-delete-name").textContent = ""
+    for (const selector of ["#connection-delete-dialog", "#connection-draft-dialog", "#logout-draft-dialog"]) {
+      if ($(selector).open)
+        dismissAnimated(selector)
+    }
+    if (!state.profile) {
+      $("#profile-details").replaceChildren()
+      if ($("#profile-dialog").open)
+        dismissAnimated("#profile-dialog")
+    }
     checkinResults.clear()
     checkinNotices.clear()
     profileRequest = null
@@ -590,7 +618,7 @@ function render(next, { reloadAvatar = false } = {}) {
     lastProfileRead = Date.now()
     homeworkJobsApplied = ++homeworkJobsRequest
     homeworkScheduledStart = false
-    window.closeSelects?.({ invalidate: true })
+    window.closeSelects?.()
     coursePins.reset()
     activeLessons = []
     autoAttempted.clear()
@@ -602,6 +630,9 @@ function render(next, { reloadAvatar = false } = {}) {
     resetCourseLoading()
     homeworkCache = []
     homeworkScan = null
+    homeworkLoading = false
+    homeworkPreviewRequest?.abort()
+    homeworkPreviewRequest = null
     homeworkHistory = []
     homeworkHistoryScan = null
     historyRequest = null
@@ -648,10 +679,15 @@ function render(next, { reloadAvatar = false } = {}) {
   $("#profile-info").textContent = state.sessionRestore?.checkingOwner
     ? "正在核验登录"
     : profile
-      ? profile.name || "已登录"
+      ? (profile.name || "已登录") + (state.sessionRestore?.temporary ? "（临时登录）" : "")
       : state.sessionRestore?.pending
         ? "正在恢复登录"
         : "未连接"
+  const loginHint = $("#login-storage-hint")
+  loginHint.hidden = !state.sessionRestore?.temporary
+  loginHint.textContent = loginHint.hidden
+    ? ""
+    : `本机${state.ai?.readOnly ? " API 设置" : "登录记录"}无法读取，已保留原文件。本次为临时登录，不会保存登录信息。`
   classroomMessages.refresh()
   const room = state.lesson
   const landing = $("#landing")
@@ -671,8 +707,6 @@ function render(next, { reloadAvatar = false } = {}) {
   }
   syncEnterButtons()
   if (room) {
-    if (classroomChanged)
-      settings.followTeacher = true
     renderRoomConnection(liveEventsReady ? state.connection : "reconnecting")
     $("#room-name").textContent
       = room.name || activeLessons.find(lesson => lesson.id === room.id)?.name || "课堂"
@@ -687,13 +721,11 @@ function render(next, { reloadAvatar = false } = {}) {
       )
         .map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`)
         .join("")
-      $("#presentations").value = room.presentationId
       $("#presentations").dataset.version = pkey
-      $("#presentations").disabled = !room.presentations.length
-      window.syncSelects?.()
     }
+    syncSlidePicker()
     if (
-      settings.followTeacher
+      settings.followTeacher && pendingFollow?.enabled !== false
       && (!room.teacherPresentationId || room.teacherPresentationId === room.presentationId)
     ) {
       page = room.teacherPage || 0
@@ -701,7 +733,7 @@ function render(next, { reloadAvatar = false } = {}) {
     else if (previousDeck !== room.presentationId) {
       page = 0
     }
-    $("#follow").checked = !!settings.followTeacher
+    $("#follow").checked = pendingFollow?.enabled ?? !!settings.followTeacher
     renderSlides()
     renderProblems()
     renderClassroomAI()
@@ -749,19 +781,72 @@ function renderTimeline(events, previous) {
   while (host.childElementCount > events.length) host.lastElementChild.remove()
 }
 let slideDownloading = false
+let switchingSlides = null
+let pendingFollow = null
 const slideDownload = $("#slide-download")
+function syncSlidePicker() {
+  const room = state.lesson
+  if (!room)
+    return
+  const picker = $("#presentations")
+  picker.value = switchingSlides?.id ?? room.presentationId
+  picker.disabled = !!switchingSlides || !room.presentations.length
+  $("#follow").disabled = !!switchingSlides
+  window.syncSelects?.()
+}
+async function switchPresentation(id, following = false) {
+  const lessonId = state.lesson?.id
+  const owner = state.profile?.id
+  if (!lessonId || !owner || switchingSlides)
+    return false
+  const request = { id }
+  switchingSlides = request
+  syncSlidePicker()
+  slideDownload.disabled = true
+  try {
+    if (!following && (await stopFollowing()) === false)
+      return false
+    if (switchingSlides !== request)
+      return false
+    await api("/presentation", { id, lessonId, owner, following })
+    if (switchingSlides !== request)
+      return false
+    const next = await api("/state")
+    if (switchingSlides !== request)
+      return false
+    render(next)
+    return switchingSlides === request && state.lesson?.presentationId === id
+  }
+  catch (error) {
+    if (switchingSlides === request)
+      throw error
+    return false
+  }
+  finally {
+    if (switchingSlides === request) {
+      switchingSlides = null
+      syncSlidePicker()
+      renderSlides()
+    }
+  }
+}
 slideDownload.onclick = async () => {
   const lesson = state.lesson
-  if (slideDownloading || !lesson || !window.pojingDesktop)
+  const owner = state.profile?.id
+  if (slideDownloading || switchingSlides || !owner || !lesson || !window.pojingDesktop)
     return
+  const login = navigationPending
   slideDownloading = true
   slideDownload.disabled = true
   slideDownload.textContent = "正在导出…"
   try {
     const result = await window.pojingDesktop.exportSlides({
+      owner,
       lessonId: lesson.id,
       presentationId: lesson.presentationId,
     })
+    if (login !== navigationPending)
+      return
     toast(
       `已保存 ${result.file.split(/[\\/]/).at(-1)}${
         result.missing
@@ -771,12 +856,15 @@ slideDownload.onclick = async () => {
     )
   }
   catch (error) {
-    toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""), "slides")
+    if (login === navigationPending && error.name !== "AbortError")
+      toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ""), "slides")
   }
   finally {
-    slideDownloading = false
-    slideDownload.textContent = "下载 PDF"
-    renderSlides()
+    if (login === navigationPending) {
+      slideDownloading = false
+      slideDownload.textContent = "下载 PDF"
+      renderSlides()
+    }
   }
 }
 function renderRoomConnection(connection) {
@@ -911,7 +999,7 @@ function renderSlides() {
   const room = state.lesson
   const slides = room?.slides ?? []
   slideDownload.disabled
-    = slideDownloading || !window.pojingDesktop || !slides.some(slide => slide.cover)
+    = slideDownloading || !!switchingSlides || !window.pojingDesktop || !slides.some(slide => slide.cover)
   page = Math.max(0, Math.min(page, slides.length - 1))
   if (room) {
     const deck = String(room.presentationId ?? "")
@@ -973,11 +1061,28 @@ function revealSlideNumber(strip, button) {
       : "smooth",
   })
 }
+function setFollowing(enabled) {
+  if (pendingFollow?.enabled === enabled)
+    return pendingFollow.promise
+  // Manual paging takes effect immediately. Incoming classroom events must
+  // not reset the page while the preference is still being saved.
+  const request = { enabled }
+  pendingFollow = request
+  $("#follow").checked = enabled
+  request.promise = saveSettings({ followTeacher: enabled }).then((saved) => {
+    if (pendingFollow !== request)
+      return false
+    pendingFollow = null
+    if (!saved)
+      render(state)
+    return saved
+  })
+  return request.promise
+}
 function stopFollowing() {
-  if (settings.followTeacher) {
-    settings.followTeacher = false
-    saveSettings()
-  }
+  if (!pendingFollow && !settings.followTeacher)
+    return
+  return setFollowing(false)
 }
 function goToSlide(index) {
   const count = state.lesson?.slides?.length || 0
@@ -1545,16 +1650,13 @@ function renderProblems() {
   }
   if (jump) {
     jump.onclick = task(async () => {
-      if (state.lesson?.id !== room.id)
+      if (state.profile?.id !== owner || state.lesson?.id !== room.id)
         return
       if (problem.presentationId && problem.presentationId !== state.lesson.presentationId) {
-        stopFollowing()
-        await api("/presentation", { id: problem.presentationId })
-        if (state.lesson?.id !== room.id)
+        if (!(await switchPresentation(problem.presentationId)))
           return
-        render(await api("/state"))
       }
-      if (state.lesson?.id === room.id)
+      if (state.profile?.id === owner && state.lesson?.id === room.id)
         goToSlide(problem.pageIndex)
     })
   }
@@ -1671,6 +1773,14 @@ function renderProblems() {
     }
   }
 }
+function refreshCheckins() {
+  if (savingCheckin || !state.profile || settings.checkin !== "immediate")
+    return
+  if (liveRequest)
+    liveRequest.refreshCheckins = true
+  else
+    refresh().catch(error => toast(error.message))
+}
 async function refresh({ checkin = true } = {}) {
   if (!state.profile) {
     toast("请先登录雨课堂")
@@ -1679,7 +1789,7 @@ async function refresh({ checkin = true } = {}) {
   if (liveRequest)
     return
   const owner = state.profile.id
-  const request = Symbol("refresh-request")
+  const request = {}
   liveRequest = request
   setRefreshBusy($("#refresh"), true)
   syncEnterButtons()
@@ -1751,7 +1861,8 @@ async function refresh({ checkin = true } = {}) {
       }
     }
     syncEnterButtons()
-    if (checkin && settings.checkin === "immediate") {
+    if (checkin && !savingCheckin && settings.checkin === "immediate" && delayed === settings.delayedCheckin) {
+      request.refreshCheckins = false
       const detectedAt = Date.now()
       const deadlines = delayed
         ? delayedCheckins.sync(
@@ -1762,7 +1873,8 @@ async function refresh({ checkin = true } = {}) {
         : null
       for (const lesson of lessons) {
         if (
-          settings.checkin !== "immediate"
+          savingCheckin
+          || settings.checkin !== "immediate"
           || delayed !== settings.delayedCheckin
           || owner !== state.profile?.id
           || liveRequest !== request
@@ -1787,9 +1899,13 @@ async function refresh({ checkin = true } = {}) {
         }
         autoAttempted.add(id)
         try {
-          await api("/checkin", { id, owner })
+          const receipt = await api("/checkin", { id, owner, delayed })
           if (owner !== state.profile?.id || liveRequest !== request)
             break
+          if (receipt.cancelled) {
+            autoAttempted.delete(id)
+            break
+          }
           classroomScanRequired.delete(id)
           classroomEntryErrors.delete(id)
           reportCheckin(id, null, { name: lesson.name })
@@ -1829,20 +1945,18 @@ async function refresh({ checkin = true } = {}) {
       liveRequest = null
       setRefreshBusy($("#refresh"), false)
       syncEnterButtons()
-      if (
+      if (request.refreshCheckins && owner === state.profile?.id) {
+        refreshCheckins()
+      }
+      else if (
         delayed
         && settings.delayedCheckin
         && settings.checkin === "immediate"
         && owner === state.profile?.id
       ) {
         delayedCheckins.wakeAt(nextCheckin, () => {
-          if (
-            owner === state.profile?.id
-            && settings.delayedCheckin
-            && settings.checkin === "immediate"
-          ) {
-            refresh().catch(error => toast(error.message))
-          }
+          if (owner === state.profile?.id && settings.delayedCheckin)
+            refreshCheckins()
         })
       }
     }
@@ -1978,9 +2092,10 @@ async function enter(id, { automatic = false } = {}) {
     return
   const owner = state.profile?.id
   const work = (async () => {
-    const result = await api("/enter", { id, owner })
+    const result = await api("/enter", { id, owner, followTeacher: settings.followTeacher })
     if (
-      owner !== state.profile?.id
+      enteringRoom?.promise !== work
+      || owner !== state.profile?.id
       || (result.stateSequence < state.stateSequence && state.lesson?.id !== String(id))
     ) {
       return
@@ -2006,7 +2121,7 @@ async function enter(id, { automatic = false } = {}) {
     return await work
   }
   catch (error) {
-    if (owner !== state.profile?.id)
+    if (enteringRoom?.promise !== work || owner !== state.profile?.id)
       return
     if (error.code === 50070)
       rememberClassroomScan(String(id))
@@ -2039,20 +2154,25 @@ function showLogin() {
 }
 $("#account").addEventListener("dragstart", event => event.preventDefault())
 $("#refresh").onclick = task(refresh)
-function applyCheckinPreference() {
-  delayedCheckins.reset()
-  saveSettings()
-  if (state.profile && settings.checkin === "immediate")
-    refresh().catch(error => toast(error.message))
+let savingCheckin = 0
+async function applyCheckinPreference(change) {
+  savingCheckin++
+  const saved = await saveSettings(change)
+  if (saved) {
+    delayedCheckins.reset()
+    if (state.profile && settings.checkin === "immediate" && settings.delayedCheckin) {
+      delayedCheckins.sync(state.profile.id, activeLessons.map(lesson => String(lesson.id)), Date.now())
+    }
+  }
+  savingCheckin--
+  refreshCheckins()
 }
-$("#auto-checkin").onchange = (event) => {
-  settings.checkin = event.currentTarget.checked ? "immediate" : "off"
-  applyCheckinPreference()
-}
-$("#delayed-checkin").onchange = (event) => {
-  settings.delayedCheckin = event.currentTarget.checked
-  applyCheckinPreference()
-}
+$("#auto-checkin").onchange = event =>
+  applyCheckinPreference({
+    checkin: event.currentTarget.checked ? "immediate" : "off",
+  })
+$("#delayed-checkin").onchange = event =>
+  applyCheckinPreference({ delayedCheckin: event.currentTarget.checked })
 let qrGenerating = false
 function qrExpired(message) {
   if ($("#qr-image").classList.contains("hidden"))
@@ -2143,10 +2263,13 @@ async function afterLogin() {
   sessionPrompted = false
   pollGeneration++
   animateDialogClose()
-  render(await api("/state"))
-  toast("账号已连接")
+  const next = await api("/state")
+  render(next)
+  if (next.profile && next.profile.id === state.profile?.id)
+    toast("账号已连接")
 }
 let loggingOut = false
+let leavingChat = null
 async function logoutAccount() {
   const owner = state.profile?.id
   const session = chatSession
@@ -2154,14 +2277,29 @@ async function logoutAccount() {
     return
   loggingOut = true
   try {
-    const saved = await window.pojingFlushChatDrafts()
+    const saved = await window.pojingFlushChatDrafts({ currentOnly: true })
     if (session !== chatSession || owner !== state.profile?.id)
       return
-    if (!saved && !(await confirmDraftLogout()))
+    const answers = paperView.hasUnsaved()
+    if (!saved || answers) {
+      $("#logout-draft-title").textContent = answers
+        ? saved ? "手填答案尚未保存" : "手填答案和对话尚未保存"
+        : "对话尚未保存"
+      $("#logout-draft-note").textContent = [
+        answers && "退出登录会丢失未保存的手填答案，不会自动交卷。",
+        !saved && "现在退出登录，可能会丢失最近输入的文字、附件或正在生成的回复。",
+      ].filter(Boolean).join("")
+      if (!(await confirmDiscard("#logout-draft")))
+        return
+    }
+    if (hasUnsavedConnection() && !(await confirmConnectionDiscard()))
       return
     if (session !== chatSession || owner !== state.profile?.id)
       return
-    await api("/logout", { owner })
+    leavingChat = session
+    const result = await api("/logout", { owner })
+    if (result.warning)
+      toast(result.warning, "settings")
     render(await api("/state"))
     autoAttempted.clear()
     drafts.clear()
@@ -2173,16 +2311,19 @@ async function logoutAccount() {
     showLogin()
   }
   finally {
+    leavingChat = null
     loggingOut = false
   }
 }
-function confirmDraftLogout() {
-  const selector = "#logout-draft-dialog"
+function confirmDiscard(prefix) {
+  const selector = `${prefix}-dialog`
   const dialog = $(selector)
+  if (dialog.open)
+    return Promise.resolve(false)
   return new Promise((resolve) => {
     let discard = false
     dialog.addEventListener("close", () => resolve(discard), { once: true })
-    $("#logout-draft-confirm").onclick = () => {
+    $(`${prefix}-confirm`).onclick = () => {
       if (dialog.classList.contains("closing"))
         return
       discard = true
@@ -2191,11 +2332,14 @@ function confirmDraftLogout() {
     showAnimated(selector)
   })
 }
-$("#logout-draft-back").onclick = () => dismissAnimated("#logout-draft-dialog")
-$("#logout-draft-dialog").addEventListener("cancel", (event) => {
-  event.preventDefault()
-  dismissAnimated("#logout-draft-dialog")
-})
+for (const prefix of ["#logout-draft", "#connection-draft"]) {
+  const selector = `${prefix}-dialog`
+  $(`${prefix}-back`).onclick = () => dismissAnimated(selector)
+  $(selector).addEventListener("cancel", (event) => {
+    event.preventDefault()
+    dismissAnimated(selector)
+  })
+}
 $("#logout").onclick = task(logoutAccount)
 $("#profile-logout").onclick = task(logoutAccount)
 function manualExitKey() {
@@ -2230,27 +2374,33 @@ function persistManualExits() {
 }
 async function leaveClassroom() {
   const id = state.lesson?.id
-  if (id === undefined || id === null)
+  const owner = state.profile?.id
+  if (id === undefined || id === null || !owner || leavingLesson)
     return
   const previousIds = new Set(manuallyLeftLessons)
   const previousExit = manualExitAt
   manuallyLeftLessons.add(String(id))
   for (const lesson of activeLessons) manuallyLeftLessons.add(String(lesson.id))
   manualExitAt = Date.now()
-  leavingLesson = true
+  const request = Symbol("leave")
+  leavingLesson = request
   try {
     for (const problem of window.pojingClassroomQuestions.classroomQuestions(state.lesson))
       clearDraft(id, problem.id, problem.questionRevision)
     let next
     try {
-      next = await api("/leave", {})
+      next = await api("/leave", { lessonId: id, owner })
     }
     catch (error) {
+      if (leavingLesson !== request)
+        return
       manuallyLeftLessons.clear()
       for (const key of previousIds) manuallyLeftLessons.add(key)
       manualExitAt = previousExit
       throw error
     }
+    if (leavingLesson !== request)
+      return
     persistManualExits()
     render(next && Object.hasOwn(next, "lesson")
       ? next
@@ -2258,7 +2408,8 @@ async function leaveClassroom() {
     await refresh()
   }
   finally {
-    leavingLesson = false
+    if (leavingLesson === request)
+      leavingLesson = false
   }
 }
 $("#room-reconnect").onclick = async () => {
@@ -2298,19 +2449,15 @@ $("#leave").onclick = task(async () => {
     await leaveClassroom()
   }
   finally {
-    button.disabled = false
-    button.removeAttribute("aria-busy")
+    if (!leavingLesson) {
+      button.disabled = false
+      button.removeAttribute("aria-busy")
+    }
   }
 })
 $("#prev-problem").onclick = () => goToProblem(-1)
 $("#next-problem").onclick = () => goToProblem(1)
-$("#presentations").onchange = task(async (e) => {
-  settings.followTeacher = false
-  $("#follow").checked = false
-  saveSettings()
-  await api("/presentation", { id: e.target.value })
-  render(await api("/state"))
-})
+$("#presentations").onchange = task(e => switchPresentation(e.target.value))
 $("#prev-slide").onclick = () => goToSlide(page - 1)
 $("#next-slide").onclick = () => goToSlide(page + 1)
 $("#thumbnails").onclick = (event) => {
@@ -2321,20 +2468,20 @@ $("#thumbnails").onclick = (event) => {
 $("#follow").onchange = task(async () => {
   if (classroomFullscreen)
     document.documentElement.classList.add("fullscreen-awaiting-pointer")
-  settings.followTeacher = $("#follow").checked
-  saveSettings()
+  const room = state.lesson?.id
+  const owner = state.profile?.id
+  if (!(await setFollowing($("#follow").checked)) || !room || owner !== state.profile?.id || room !== state.lesson?.id)
+    return
   const target = state.lesson?.teacherPresentationId
   if (settings.followTeacher && target && target !== state.lesson.presentationId) {
-    await api("/presentation", { id: target })
-    render(await api("/state"))
+    await switchPresentation(target, true)
   }
   else {
     render(state)
   }
 })
-$("#allow-retry").onchange = () => {
-  settings.overtime = $("#allow-retry").checked
-  saveSettings()
+$("#allow-retry").onchange = async () => {
+  await saveSettings({ overtime: $("#allow-retry").checked })
   renderProblems()
 }
 
@@ -2351,8 +2498,10 @@ async function start() {
   if (!boot?.token)
     throw new Error("无法初始化本地服务，请重新启动破镜。")
   key = boot.token
+  // Confirm imported preferences before rendering the first signed-in
+  // state, which can immediately start a classroom refresh.
+  await saveSettings({}, true)
   render(boot)
-  saveSettings()
   const events = new EventSource(`/api/events?key=${encodeURIComponent(key)}`)
   events.addEventListener("speech-deployment", e => speechUI.sync(JSON.parse(e.data)))
   let progressTimer
@@ -2412,42 +2561,85 @@ try {
   legacySettings = JSON.parse(localStorage.getItem("pojing-settings") || "{}")
 }
 catch {}
-let settings = window.pojingSettings.mergeSettings(
-  legacySettings,
-  window.pojingDesktop?.initialSettings,
-)
-if (!settings.automation) {
-  settings.checkin = "off"
-  settings.automation = true
+function initialSettings(legacy) {
+  const value = window.pojingSettings.mergeSettings(legacy, window.pojingDesktop?.initialSettings)
+  if (!value.automation) {
+    value.checkin = "off"
+    value.automation = true
+  }
+  return value
 }
+let settings = initialSettings(legacySettings)
 window.pojingDesktop?.onSettingsError?.(() => toast("保存设置失败，请检查文件占用。", "settings"))
 
 function renderSettings() {
   applyAppearance()
-  $("#follow").checked = !!settings.followTeacher
+  $("#follow").checked = pendingFollow?.enabled ?? !!settings.followTeacher
   $("#auto-checkin").checked = settings.checkin !== "off"
   $("#delayed-checkin").checked = settings.delayedCheckin
   $("#allow-retry").checked = !!settings.overtime
   $("#course-ai-controls").disabled = !state.profile
   window.syncSelects?.()
 }
-function saveSettings() {
-  renderSettings()
-  if (!key)
-    return
-  if (window.pojingDesktop?.saveUserSettings) {
-    window.pojingDesktop
-      .saveUserSettings(settings)
-      .catch(error => toast(`设置保存失败：${error.message}`, "settings"))
-  }
-  else {
+let settingsWrite
+function saveSettings(update = {}, initializing = false) {
+  const lessonId = state.lesson?.id
+  const owner = state.profile?.id
+  // Resolve each patch against the last acknowledged values. A later theme
+  // edit must not carry a rejected automation preference into the next write.
+  const write = async () => {
     try {
-      localStorage.setItem("pojing-settings", JSON.stringify(settings))
+      const change = typeof update === "function"
+        ? update()
+        : update
+      if (!change)
+        return false
+      if (key || window.pojingDesktop?.saveUserSettings) {
+        const next = {
+          ...settings,
+          ...change,
+        }
+        if (window.pojingDesktop?.saveUserSettings) {
+          await window.pojingDesktop.saveUserSettings(next)
+        }
+        else {
+          const syncFollow = lessonId && typeof change.followTeacher === "boolean"
+          const previous = syncFollow && localStorage.getItem("pojing-settings")
+          localStorage.setItem("pojing-settings", JSON.stringify(next))
+          if (syncFollow) {
+            try {
+              await api("/room/follow", { lessonId, owner, followTeacher: change.followTeacher })
+            }
+            catch {
+              if (previous === null)
+                localStorage.removeItem("pojing-settings")
+              else
+                localStorage.setItem("pojing-settings", previous)
+              toast("未能同步跟随设置，请确认当前课堂后重试。")
+              return false
+            }
+          }
+        }
+      }
+      Object.assign(settings, change)
+      return true
     }
     catch {
-      toast("无法在浏览器中保存设置。", "settings")
+      if (initializing && window.pojingDesktop?.saveUserSettings)
+        settings = initialSettings()
+      toast("设置未保存，请检查磁盘空间和写入权限。", "settings")
+      return false
     }
   }
+  const pending = (settingsWrite || Promise.resolve()).then(write)
+  settingsWrite = pending
+  return pending.then((saved) => {
+    if (settingsWrite === pending) {
+      settingsWrite = null
+      renderSettings()
+    }
+    return saved
+  })
 }
 const appearanceMedia = matchMedia("(prefers-color-scheme: dark)")
 // Controls inherit interpolated colors. Starting their hover transition again
@@ -2557,21 +2749,14 @@ function applyAppearance() {
   else appearanceTimer = setTimeout(syncGlass, 35, value, revision)
 }
 appearanceMedia.addEventListener("change", () => applyAppearance())
-$("#appearance-mode").onchange = (e) => {
-  settings.appearance = e.target.value
-  saveSettings()
-}
-$("#glass-setting").onchange = (e) => {
-  settings.glass = e.target.checked
-  saveSettings()
-}
+$("#appearance-mode").onchange = e => saveSettings({ appearance: e.target.value })
+$("#glass-setting").onchange = e => saveSettings({ glass: e.target.checked })
 const themeSwatches = $$(".theme-swatches button")
 for (const button of themeSwatches) {
   button.onclick = () => {
-    if (button.dataset.themeColor === settings.themeColor)
+    if (!settingsWrite && button.dataset.themeColor === settings.themeColor)
       return
-    settings.themeColor = button.dataset.themeColor
-    saveSettings()
+    return saveSettings({ themeColor: button.dataset.themeColor })
   }
 }
 renderSettings()
@@ -2695,6 +2880,7 @@ async function solveAI(id, { automatic = false, submit = false, supplement } = {
     }
   }
 }
+let savingClassroomAI = 0
 function queueAI() {
   const room = state.lesson
   const policy = activeAIPolicy()
@@ -2703,6 +2889,7 @@ function queueAI() {
     || !liveEventsReady
     || state.connection !== "connected"
     || automaticAI
+    || savingClassroomAI
     || !classroomAIAvailable(policy)
   ) {
     return
@@ -2747,13 +2934,40 @@ function queueAI() {
   })
 }
 
+function connectionGroups(data) {
+  const groups = data.groups || (data.connections || []).map(c => ({
+    ...c,
+    models: [c.model],
+  }))
+  const names = groups.map(c => c.name || c.models[0])
+  const labels = groups.map((c, i) => {
+    const name = names[i]
+    if (names.indexOf(name) === names.lastIndexOf(name))
+      return name
+    try {
+      // Never include a path, query or credentials in a model label.
+      return `${name} · ${new URL(c.url).host}`
+    }
+    catch {
+      return name
+    }
+  })
+  return groups.map((c, i) => {
+    const label = labels[i]
+    return {
+      ...c,
+      label: labels.indexOf(label) === labels.lastIndexOf(label)
+        ? label
+        : `${label} (${labels.slice(0, i + 1).filter(item => item === label).length})`,
+    }
+  })
+}
 function connectionModelLabel(model) {
-  const multi = connectionData.groups?.some(
-    group => group.id === model.groupId && group.models.length > 1,
-  )
-  return multi && model.name && model.name !== model.model
-    ? `${model.name} · ${model.model}`
-    : model.name || model.model
+  const group = connectionData.groups?.find(g => g.id === (model.groupId || model.id))
+  const label = group?.label || model.name || model.model
+  return group?.models.length > 1 && model.name !== model.model
+    ? `${label} · ${model.model}`
+    : label
 }
 function renderClassroomAI() {
   const select = $("#classroom-ai-model")
@@ -2765,56 +2979,49 @@ function renderClassroomAI() {
   const course = state.lesson?.classroomId
   const ready = !!owner && /^\d+$/.test(String(course || ""))
   const models = connectionData.connections || []
-  const signature = JSON.stringify(models.map(c => [c.id, c.name, c.model]))
+  const signature = JSON.stringify(models.map(c => [
+    c.id,
+    connectionModelLabel(c),
+  ]))
   if (select.dataset.signature !== signature) {
     select.dataset.signature = signature
-    select.innerHTML = `<option value="off">不使用</option>${models.map(c => `<option value="${esc(c.id)}">${esc(connectionModelLabel(c))}</option>`).join("")}`
+    select.innerHTML = `<option value="" hidden>不可用</option><option value="off">不使用</option>${models.map(c => `<option value="${esc(c.id)}">${esc(connectionModelLabel(c))}</option>`).join("")}`
   }
+  const selected = policy.modelId || connectionData.activeId
+  const available = models.some(model => model.id === selected)
   select.disabled = !ready || !models.length
-  select.value = policy.generate
-    ? policy.modelId || connectionData.activeId || "off"
-    : "off"
-  submit.disabled = !ready || !policy.generate
-  submit.value = policy.submit
+  select.value = !models.length || (policy.generate && !available)
+    ? ""
+    : policy.generate ? selected : "off"
+  submit.disabled = !ready || !policy.generate || !available
+  submit.value = !submit.disabled && policy.submit
     ? policy.submitMode === "on"
       ? "immediate"
       : policy.submitMode
     : "off"
   window.syncSelects?.()
 }
-$("#classroom-ai-model").onchange = () => {
+async function changeClassroomAI(field, value) {
   const owner = state.profile?.id
   const course = state.lesson?.classroomId
   if (!owner || !course)
     return
-  settings.courseAIPolicies = window.pojingAIPolicy.updatePolicy(
-    settings.courseAIPolicies,
-    owner,
-    course,
-    "generate",
-    $("#classroom-ai-model").value,
-  )
-  saveSettings()
-  renderClassroomAI()
-  aiAttempted.clear()
-  queueAI()
-}
-$("#classroom-ai-submit").onchange = () => {
-  const owner = state.profile?.id
-  const course = state.lesson?.classroomId
-  if (!owner || !course)
+  savingClassroomAI++
+  const saved = await saveSettings(() => state.profile?.id === owner && {
+    courseAIPolicies: window.pojingAIPolicy.updatePolicy(settings.courseAIPolicies, owner, course, field, value),
+  })
+  savingClassroomAI--
+  if (owner !== state.profile?.id || course !== state.lesson?.classroomId)
     return
-  settings.courseAIPolicies = window.pojingAIPolicy.updatePolicy(
-    settings.courseAIPolicies,
-    owner,
-    course,
-    "submit",
-    $("#classroom-ai-submit").value,
-  )
-  saveSettings()
   renderClassroomAI()
-  queueAI()
+  if (saved) {
+    if (field === "generate")
+      aiAttempted.clear()
+    queueAI()
+  }
 }
+$("#classroom-ai-model").onchange = () => changeClassroomAI("generate", $("#classroom-ai-model").value)
+$("#classroom-ai-submit").onchange = () => changeClassroomAI("submit", $("#classroom-ai-submit").value)
 
 function showFormErrors(errors = {}) {
   for (const field of ["url", "model", "key"]) {
@@ -2965,6 +3172,7 @@ async function writeConnection(action, values) {
     const data = await api(`/ai/${action}`, values)
     if (connectionWrite !== operation || state.profile?.id !== owner)
       return false
+    state.ai = data
     showConnections(data)
     return true
   }
@@ -3038,6 +3246,10 @@ if (runtimeInfo?.development) {
 $("#about-preview").hidden = !runtimeInfo?.development && runtimeInfo?.preview !== true
 
 let connectionData = { connections: [] }
+const connectionReadError = "本机 API 设置无法读取，已保留原文件。请检查文件占用后重启破镜。"
+function missingConnection() {
+  toast(connectionData.readOnly ? connectionReadError : "请先配置 API 连接")
+}
 function editConnection(connection) {
   cancelConnectionTest()
   savedConnection = connection || null
@@ -3055,41 +3267,53 @@ function editConnection(connection) {
   slot.classList.toggle("is-visible", !!connection)
 }
 function showConnections(data) {
-  connectionData = data
-  syncChatModels(data)
+  const groups = connectionGroups(data)
+  connectionData = { ...data, groups }
+  syncChatModels()
   renderCoursePolicies()
   renderClassroomAI()
   connectionSignature = JSON.stringify([state.profile?.id, data])
-  $("#api-account-controls").disabled = !state.profile || !!connectionWrite
-  $("#api-account-hint").classList.toggle("hidden", !!state.profile)
+  $("#api-account-controls").disabled = !state.profile || !!connectionWrite || !!data.readOnly
+  const hint = $("#api-account-hint")
+  hint.textContent = data.readOnly ? connectionReadError : "登录后可添加连接"
+  hint.classList.toggle("hidden", !!state.profile && !data.readOnly)
   aiReady = !!data.configured
   if (state.lesson) {
     renderProblems()
     queueAI()
   }
-  const groups
-    = data.groups
-      || (data.connections || []).map(c => ({
-        ...c,
-        models: [c.model],
-      }))
   const active = groups.find(c => c.id === (data.activeGroupId || data.activeId))
   const picker = $("#ai-connections")
   picker.disabled = !groups.length
   picker.innerHTML = groups
-    .map(c => `<option value="${esc(c.id)}">${esc(c.name || c.models[0])}</option>`)
+    .map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`)
     .join("")
   picker.value = active?.id || ""
   editConnection(active)
   window.syncSelects?.()
 }
-$("#ai-connections").onchange = task(async (e) => {
-  if (!e.target.value)
+async function confirmConnectionDiscard() {
+  const session = chatSession
+  const editing = savedConnection
+  return await confirmDiscard("#connection-draft")
+    && session === chatSession && editing === savedConnection && !connectionWrite && !!state.profile
+}
+$("#ai-connections").onchange = task(async ({ target }) => {
+  const id = target.value
+  if (!id || connectionWrite || !state.profile || id === savedConnection?.id)
     return
-  await writeConnection("select", { owner: state.profile?.id, id: e.target.value })
+  if (hasUnsavedConnection()) {
+    target.value = savedConnection?.id || ""
+    window.syncSelects?.()
+    if (!(await confirmConnectionDiscard()))
+      return
+  }
+  await writeConnection("select", { owner: state.profile.id, id })
 })
-$("#ai-new").onclick = () => {
+$("#ai-new").onclick = async () => {
   if (connectionWrite || !state.profile)
+    return
+  if (hasUnsavedConnection() && !(await confirmConnectionDiscard()))
     return
   $("#ai-connections").value = ""
   editConnection()
@@ -3128,8 +3352,8 @@ async function initDesktop() {
     try {
       await showFolder(true)
     }
-    catch (error) {
-      toast(error.message, "settings")
+    catch {
+      toast("课件保存位置未更改，请检查目录和写入权限。", "settings")
     }
     finally {
       choosingFolder = false
@@ -3152,27 +3376,38 @@ async function initDesktop() {
   autoLogin.checked = p.autoLogin
   closeAction.value = p.closeAction || "minimize"
   window.syncSelects?.()
-  startup.onchange = task(async () => {
-    if (startup.disabled)
-      return
-    startup.disabled = true
-    try {
-      await window.pojingDesktop.savePreferences({ startup: startup.checked })
+  for (const [control, name, property] of [
+    [startup, "startup", "checked"],
+    [autoLogin, "autoLogin", "checked"],
+    [closeAction, "closeAction", "value"],
+  ]) {
+    let saved = control[property]
+    control.onchange = async () => {
+      if (control.disabled)
+        return
+      const next = control[property]
+      control.disabled = true
+      window.syncSelects?.()
+      try {
+        await window.pojingDesktop.savePreferences({ [name]: next })
+        saved = next
+      }
+      catch {
+        // The first-close dialog and Windows can also change these choices.
+        const actual = await window.pojingDesktop.preferences().catch(() => null)
+        saved = actual?.[name] ?? saved
+        if (control === startup)
+          toast("无法修改开机启动，请检查系统启动项。", "startup")
+        else
+          toast("设置未保存，请检查磁盘空间和写入权限。", "settings")
+      }
+      finally {
+        control[property] = saved
+        control.disabled = false
+        window.syncSelects?.()
+      }
     }
-    catch {
-      startup.checked = !startup.checked
-      toast("无法修改开机启动，请检查系统启动项。", "startup")
-    }
-    finally {
-      startup.disabled = false
-    }
-  })
-  autoLogin.onchange = task(() =>
-    window.pojingDesktop.savePreferences({ autoLogin: autoLogin.checked }),
-  )
-  closeAction.onchange = task(() =>
-    window.pojingDesktop.savePreferences({ closeAction: closeAction.value }),
-  )
+  }
   return p
 }
 let updateCanPrompt = false
@@ -3224,17 +3459,21 @@ window.pojingDesktop?.onCloseRequested(() => {
 const cancelClose = () => dismissAnimated("#close-dialog")
 $("#close-cancel").onclick = cancelClose
 $("#close-dismiss").onclick = cancelClose
-closeForm.onsubmit = (event) => {
+closeForm.onsubmit = task(async (event) => {
   event.preventDefault()
   const action = closeForm.elements.closeBehavior.value
   if (!action)
     return
-  dismissAnimated("#close-dialog", () => {
+  try {
+    await window.pojingDesktop?.confirmClose(action)
     $("#close-action").value = action
     window.syncSelects?.()
-    window.pojingDesktop?.confirmClose(action)
-  })
-}
+    await dismissAnimated("#close-dialog")
+  }
+  catch {
+    toast("关闭方式未保存，请检查磁盘空间和写入权限后重试。", "settings")
+  }
+})
 $("#close-dialog").addEventListener("cancel", (event) => {
   event.preventDefault()
   cancelClose()
@@ -3435,6 +3674,7 @@ let courseRetryTimer
 let courseRetryAt = 0
 function resetCourseLoading() {
   clearTimeout(courseRetryTimer)
+  delayedCheckins.reset()
   courseCache = []
   courseRequest = null
   liveRequest = null
@@ -3468,7 +3708,9 @@ function syncAccountCourses() {
     void loadHomework({ quiet: true })
   })
 }
+let homeworkEpoch = 0
 let homeworkCache = []
+const homeworkReadOnlyMessage = "本机作业记录读取失败，已暂停作答和交卷。请在官方页面处理，或检查文件占用后重启破镜。"
 let homeworkScan = null
 let homeworkHistory = []
 let homeworkHistoryScan = null
@@ -3553,15 +3795,25 @@ const homeworkProgressStates = new Set([
 let homeworkOpening = null
 let planRequestAt = 0
 let planRequestError = ""
-function homeworkJobFor(item) {
-  return homeworkJobs.find(job => job.id === item.id)
+const { examNumber, homeworkKey, sameHomework, jobPriority } = window.pojingHomeworkPaper
+function homeworkJobFor(item, candidates = homeworkJobs) {
+  let selected
+  for (const job of candidates) {
+    if (sameHomework(item, job) && (!selected || jobPriority(job) > jobPriority(selected)))
+      selected = job
+  }
+  return selected
+}
+function homeworkCompleted(item, job, preview) {
+  return !!item.completed || [item.status, job?.status, preview?.status].includes("submitted")
 }
 function homeworkDetailsButton(item) {
   return `<button class="secondary" type="button" data-homework-plan="${esc(item.id)}">作业详情</button>`
 }
 function canTakeOver(item, job, previewStatus) {
   if (
-    item.completed
+    state.homeworkReadOnly
+    || item.completed
     || homeworkEnded(item, job)
     || item.canOpen === false
     || homeworkNotOpen(item)
@@ -3594,7 +3846,10 @@ function officialExerciseAction(item, job) {
   }
   if (job?.status === "external" && job.officialHandoff && item.officialAction === "start")
     return null
-  return job?.officialAction || (!job?.appStarted && item.officialAction)
+  const action = job?.officialAction || (!job?.appStarted && item.officialAction)
+  return action && state.homeworkReadOnly
+    ? "only"
+    : action
 }
 function manageAfterStart(item, job) {
   return item.type === 6 || !!job?.officialHandoff
@@ -3640,18 +3895,21 @@ function homeworkStageTime(since) {
     : `${seconds} 秒`
 }
 function homeworkCardState(item, job) {
-  if (item.completed || item.status === "submitted" || job?.status === "submitted")
+  if (homeworkCompleted(item, job))
     return ["success", "成功"]
   if (homeworkEnded(item, job))
     return ["not-started", "已截止"]
   if (job?.submissionIssue === "uncertain")
-    return ["answering", "作答中"]
+    return ["answering", "待核对"]
+  if (job?.submissionIssue === "preflight")
+    return ["error", "未交卷"]
   const gate = officialExerciseAction(item, job)
   if (gate)
     return ["error", "失败"]
   if (
     job?.status === "error"
     || job?.reviewError
+    || job?.submissionIssue === "storage"
     || (job?.status === "platform" && (job.submissionIssue || job.startUnconfirmed))
   ) {
     return ["error", "失败"]
@@ -3753,6 +4011,12 @@ function homeworkWaitingMarkup(item, job) {
   return `等待提交中 <span data-homework-countdown="${job.submitAt}">${homeworkCountdown(job.submitAt)}</span>`
 }
 function homeworkStageMarkup(item, job) {
+  if (homeworkCompleted(item, job) && !job?.reviewPending && !job?.reviewError) {
+    const text = item.statusLabel === "待批阅"
+      ? "已交卷，待批阅"
+      : "已交卷"
+    return `<span class="homework-current-stage">${text}</span>`
+  }
   const gate = officialExerciseAction(item, job)
   if (gate) {
     return `<span class="homework-current-stage">${
@@ -3817,8 +4081,8 @@ function homeworkStageMarkup(item, job) {
     queued: "等待处理",
     preparing: "读取题目中",
     answering: "模型生成答案中",
-    saving: "保存核对中",
-    submitting: "提交中",
+    saving: job?.message || "保存核对中",
+    submitting: job?.message || "提交中",
   }
   const working = job?.reviewPending
     ? "生成解析中"
@@ -3826,7 +4090,7 @@ function homeworkStageMarkup(item, job) {
       ? activity[job.activityStage] || stage[job.status]
       : ""
   if (working)
-    return `<span class="homework-current-stage ai-breathing">${working}…</span>`
+    return `<span class="homework-current-stage ai-breathing">${esc(working)}…</span>`
   const text = job?.startUnconfirmed
     ? "开卷待核对"
     : job?.submissionIssue === "uncertain"
@@ -3835,33 +4099,29 @@ function homeworkStageMarkup(item, job) {
         || job?.reviewError
         || (job?.status === "platform" && job.submissionIssue)
         ? job.reviewError || job.message
-        : item.completed || item.status === "submitted" || job?.status === "submitted"
-          ? item.statusLabel === "待批阅"
-            ? "已交卷，待批阅"
-            : "已交卷"
-          : job?.status === "saved" && job.submissionIssue === "deadline"
-            ? "已保存，请手动交卷"
-            : job?.status === "saved" && job.savedVerified
-              ? "仅保存，已核对"
-              : job?.status === "external"
-                ? job.startRequestSent
-                  ? "等待接管"
-                  : "其他端作答"
-                : job?.status === "cancelled"
-                  ? job.savedVerified
-                    ? "定时交卷已取消，已保存答案保留"
-                    : "已取消"
-                  : job?.interactive && job.hasAnswers
-                    ? "答案已生成"
-                    : job?.interactive && job.appStarted
-                      ? "手动作答中"
-                      : homeworkReferenceReady(item, job)
-                        ? "参考答案已生成"
-                        : homeworkNotOpen(item)
-                          ? "尚未开放"
-                          : item.status === "in-progress"
-                            ? "手动作答中"
-                            : ""
+        : job?.status === "saved" && job.submissionIssue
+          ? job.message || "已保存，请手动交卷"
+          : job?.status === "saved" && job.savedVerified
+            ? "仅保存，已核对"
+            : job?.status === "external"
+              ? job.startRequestSent
+                ? "等待接管"
+                : "其他端作答"
+              : job?.status === "cancelled"
+                ? job.savedVerified
+                  ? "定时交卷已取消，已保存答案保留"
+                  : "已取消"
+                : job?.interactive && job.hasAnswers
+                  ? "答案已生成"
+                  : job?.interactive && job.appStarted
+                    ? "手动作答中"
+                    : homeworkReferenceReady(item, job)
+                      ? "参考答案已生成"
+                      : homeworkNotOpen(item)
+                        ? "尚未开放"
+                        : item.status === "in-progress"
+                          ? "手动作答中"
+                          : ""
   return text
     ? `<span class="homework-current-stage" title="${esc(text)}">${esc(text)}</span>`
     : ""
@@ -3946,21 +4206,48 @@ function renderHomework({ animate = false } = {}) {
   const pageCount = Math.ceil(list.length / homeworkHistoryPageSize)
   const pagination = $("#homework-history-pages")
   let visible = list
-  const jobsById = new Map(homeworkJobs.map(job => [job.id, job]))
+  const jobsById = new Map()
+  const candidates = new Map()
+  for (const job of homeworkJobs) {
+    for (const key of new Set([
+      job.id,
+      homeworkKey(job),
+    ])) {
+      if (!candidates.has(key))
+        candidates.set(key, [])
+      candidates.get(key).push(job)
+    }
+  }
+  const shown = new Set()
+  for (const item of list) {
+    const key = homeworkKey(item)
+    const matches = candidates.get(item.id) || []
+    const job = homeworkJobFor(item, key === item.id
+      ? matches
+      : matches.concat(candidates.get(key) || []))
+    jobsById.set(item.id, job)
+    if (job)
+      shown.add(homeworkKey(job))
+  }
   if (!historical) {
-    const shown = new Set(list.map(item => item.id))
     for (const job of homeworkJobs) {
       const retryPending
         = job.status === "error" && job.retryAt > Date.now() && !homeworkEnded({}, job)
       if (
-        !shown.has(job.id)
+        !shown.has(homeworkKey(job))
         && (job.reviewPending
           || activeHomeworkStates.has(job.status)
           || retryPending
           || job.submissionIssue === "uncertain")
       ) {
+        const id = jobsById.has(job.id)
+          ? homeworkKey(job)
+          : job.id
+        jobsById.set(id, job)
+        shown.add(homeworkKey(job))
         list.push({
-          id: job.id,
+          id,
+          examId: examNumber(job),
           title: job.title,
           courseName: job.course,
           courseId: job.courseId,
@@ -3991,7 +4278,8 @@ function renderHomework({ animate = false } = {}) {
   $$("[data-homework-view]").forEach(button =>
     button.setAttribute("aria-selected", String(button.dataset.homeworkView === homeworkMode)),
   )
-  const warning = homeworkScanWarning(scan)
+  const scanWarning = homeworkScanWarning(scan)
+  const warning = [state.homeworkReadOnly && homeworkReadOnlyMessage, scanWarning].filter(Boolean).join(" ")
   $("#homework-count").textContent = state.profile
     ? warning && !list.length
       ? "—"
@@ -4007,7 +4295,7 @@ function renderHomework({ animate = false } = {}) {
   const issue = warning
     ? `<div class="homework-scan-warning" role="status"><span>${esc(
       warning,
-    )}</span><button type="button" class="secondary" data-homework-reload>重新加载</button></div>`
+    )}</span>${scanWarning ? "<button type=\"button\" class=\"secondary\" data-homework-reload>重新加载</button>" : ""}</div>`
     : ""
   const focused = box.contains(document.activeElement)
     ? document.activeElement.dataset
@@ -4045,7 +4333,7 @@ function renderHomework({ animate = false } = {}) {
           ? (historical ? "暂无历史作业" : "暂无未完成作业")
           : loadingMarkup()
     }</div>`
-  if (warning) {
+  if (scanWarning) {
     const retry = box.querySelector("[data-homework-reload]")
     retry.onclick = async () => {
       if (retry.disabled)
@@ -4092,7 +4380,7 @@ function renderHomework({ animate = false } = {}) {
         && !homeworkJobFor(item)?.hasAnswers
         && !connectionData.connections?.length
       ) {
-        toast("请先配置 API 连接")
+        missingConnection()
         return
       }
       showHomeworkDetails(item, { takeover: true })
@@ -4124,6 +4412,12 @@ function renderHomework({ animate = false } = {}) {
 function viewingHomeworkHistory() {
   return homeworkMode === "history" && !$("#homework-page").classList.contains("hidden")
 }
+// An incomplete refresh must not replace the last usable list or disable
+// the next render (including a later update to an unrelated job).
+function checkHomeworkRows(rows) {
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== "string" || !row.id))
+    throw new TypeError("作业列表格式异常，请重试")
+}
 async function loadHomeworkHistory(force, quiet) {
   const owner = state.profile.id
   if (historyRequest?.owner === owner) {
@@ -4139,6 +4433,7 @@ async function loadHomeworkHistory(force, quiet) {
     const result = await api(`/homework/history${force ? "?refresh=1" : ""}`)
     if (historyRequest !== request || state.profile?.id !== owner)
       return
+    checkHomeworkRows(result?.items)
     homeworkHistory = result.items
     homeworkHistoryScan = result
     if (viewingHomeworkHistory())
@@ -4184,14 +4479,18 @@ async function loadHomework({ force = false, quiet = false, pendingOnly = false 
   }
   homeworkRefreshPending = false
   const owner = state.profile.id
-  homeworkLoading = { force }
+  const request = { force }
+  homeworkLoading = request
   lastHomeworkRead = Date.now()
   if (homeworkMode === "pending")
     setRefreshBusy($("#homework-refresh"), true)
   try {
     const result = await api(`/homework${force ? "?refresh=1" : ""}`)
-    if (owner !== state.profile?.id)
+    if (homeworkLoading !== request || owner !== state.profile?.id)
       return
+    checkHomeworkRows(result?.items)
+    if (result.existingIds !== undefined && !Array.isArray(result.existingIds))
+      throw new TypeError("作业通知数据异常，请重试")
     // A list result has no information about a restricted paper. Only a
     // fresh preview of this same assignment can release that restriction.
     const restrictions = new Map(
@@ -4206,10 +4505,18 @@ async function loadHomework({ force = false, quiet = false, pendingOnly = false 
     }
     if ($("#homework-plan-dialog").open && !planHistorical && planItem) {
       // Preserve the object held by an in-flight preview while applying new dates and titles.
-      const index = homeworkCache.findIndex(entry => entry.id === planItem.id)
-      if (index >= 0) {
+      const index = homeworkCache.findIndex(entry => sameHomework(entry, planItem))
+      if (homeworkCache.some(entry => entry.id === planItem.id && !sameHomework(entry, planItem))) {
+        closeHomeworkDetails()
+        toast("关联试卷已变化，请重新打开作业核对")
+      }
+      else if (index >= 0) {
+        const finished = homeworkCompleted(planItem, homeworkJobFor(planItem), homeworkPreview)
         homeworkCache[index] = Object.assign(planItem, homeworkCache[index])
-        if (
+        if (finished) {
+          planItem.status = "submitted"
+        }
+        else if (
           !planItem.completed
           && !planItem.expired
           && planItem.status !== "submitted"
@@ -4227,7 +4534,7 @@ async function loadHomework({ force = false, quiet = false, pendingOnly = false 
     loadHomeworkJobs().catch(() => {})
   }
   catch (error) {
-    if (owner === state.profile?.id) {
+    if (homeworkLoading === request && owner === state.profile?.id) {
       globalThis.pojingDesktop?.reportError?.("homework-list", true)
       homeworkScan = {
         readFailed: error.code === 429
@@ -4242,19 +4549,14 @@ async function loadHomework({ force = false, quiet = false, pendingOnly = false 
     }
   }
   finally {
-    homeworkLoading = false
-    if (homeworkMode === "pending")
-      setRefreshBusy($("#homework-refresh"), false)
-    if (homeworkRefreshPending && state.profile) {
-      homeworkRefreshPending = false
-      loadHomework({ force: true, quiet: true, pendingOnly: true })
-    }
-    else if (
-      state.profile
-      && state.profile.id !== owner
-      && !$("#homework-page").classList.contains("hidden")
-    ) {
-      loadHomework({ quiet: true })
+    if (homeworkLoading === request) {
+      homeworkLoading = false
+      if (homeworkMode === "pending")
+        setRefreshBusy($("#homework-refresh"), false)
+      if (homeworkRefreshPending && state.profile) {
+        homeworkRefreshPending = false
+        loadHomework({ force: true, quiet: true, pendingOnly: true })
+      }
     }
   }
 }
@@ -4301,7 +4603,7 @@ async function openHomework(item, { historical = false, fromList = false } = {})
       controller.signal,
       AbortSignal.timeout(50000),
     ])
-    const target = manual
+    const target = manual && !state.homeworkReadOnly
       ? await api("/homework/manual", { id: item.id, owner }, { signal })
       : await api(
           `/homework/target?id=${encodeURIComponent(item.id)}${historical ? "&history=1" : ""}`,
@@ -4375,10 +4677,9 @@ $$("[data-homework-view]").forEach(
       await loadHomework({ quiet: true })
     }),
 )
-$("#homework-sort").onchange = (event) => {
-  settings.homeworkSort = event.target.value
-  homeworkHistoryPage = 1
-  saveSettings()
+$("#homework-sort").onchange = async (event) => {
+  if (await saveSettings({ homeworkSort: event.target.value }))
+    homeworkHistoryPage = 1
   renderHomework()
 }
 $("#homework-history-pages").onclick = (event) => {
@@ -4487,9 +4788,12 @@ async function loadHomeworkPreview(item, revision, { refresh = false } = {}) {
     showHomeworkJob()
     return
   }
-  const afterStart = !!homeworkJobFor(item)?.appStarted
+  const initialJob = homeworkJobFor(item)
+  const afterStart = !!initialJob?.appStarted
+  const verified = !!initialJob?.savedVerified
   const owner = state.profile.id
   const controller = new AbortController()
+  homeworkPreviewRequest?.abort()
   homeworkPreviewRequest = controller
   homeworkPreview = { ...homeworkPreview, loading: true }
   showHomeworkJob()
@@ -4509,7 +4813,18 @@ async function loadHomeworkPreview(item, revision, { refresh = false } = {}) {
       && owner === state.profile?.id
       && item === planItem
     ) {
-      homeworkPreview = { ...preview, afterStart }
+      const latest = homeworkJobFor(item)
+      if (latest?.paperRevision && (latest.paperRevision !== initialJob?.paperRevision
+        || !!latest.savedVerified !== verified)) {
+        return loadHomeworkPreview(item, revision, { refresh })
+      }
+      if (preview.examId && examNumber(item) && preview.examId !== examNumber(item))
+        throw new Error("关联试卷已变化，请刷新作业后重新打开")
+      if (homeworkCompleted(item, latest, homeworkPreview)) {
+        preview.status = "submitted"
+        delete preview.officialAction
+      }
+      homeworkPreview = { ...preview, afterStart, verified }
       globalThis.pojingDesktop?.reportError?.("homework-read", false, item.id)
       if (Number.isInteger(preview.questionCount) && preview.questionCount > 0)
         item.questionCount = preview.questionCount
@@ -4521,7 +4836,8 @@ async function loadHomeworkPreview(item, revision, { refresh = false } = {}) {
         const currentJob = homeworkJobFor(item)
         const oldGate = currentJob?.officialAction
         if (
-          currentJob?.status === "external"
+          !homeworkCompleted(item, currentJob, preview)
+          && currentJob?.status === "external"
           && currentJob.officialHandoff
           && preview.officialAction === "start"
         ) {
@@ -4553,8 +4869,12 @@ async function loadHomeworkPreview(item, revision, { refresh = false } = {}) {
           )
         }
       }
-      if (!planHistorical && ["in-progress", "submitted"].includes(preview.status))
-        item.status = preview.status
+      if (!planHistorical) {
+        if (homeworkCompleted(item, homeworkJobFor(item), preview))
+          item.status = "submitted"
+        else if (preview.status === "in-progress")
+          item.status = "in-progress"
+      }
       renderHomework()
     }
   }
@@ -4591,7 +4911,9 @@ function showHomeworkDetails(item, { historical = false, takeover = false, refre
   homeworkPreviewRequest = null
   homeworkPreview = null
   confirmPaper = confirmStart = null
-  paperView.open(`${state.profile?.id}:${item.id}`)
+  // A classroom entry and a course entry can point at the same exam.
+  // Keep the editor under the job ID that will appear in the save receipt.
+  paperView.open(`${state.profile?.id}:${homeworkJobFor(item)?.id || homeworkKey(item)}`)
   planItem = item
   planRevision++
   planHistorical = historical
@@ -4608,7 +4930,7 @@ function showHomeworkDetails(item, { historical = false, takeover = false, refre
     runPaperAction("adopt")
   }
   else {
-    loadHomeworkPreview(item, planRevision, { refresh })
+    return loadHomeworkPreview(item, planRevision, { refresh })
   }
 }
 async function requestHomeworkExplanation() {
@@ -4726,11 +5048,11 @@ function currentHomeworkActions(preview = homeworkPreview) {
 }
 function paperActions(item, job, preview) {
   const options = currentHomeworkActions(preview)
-  const completed
-    = item.completed || [job?.status, item.status, preview?.status].includes("submitted")
+  const completed = homeworkCompleted(item, job, preview)
   const finished = completed || planHistorical
   const unavailable
     = finished
+      || state.homeworkReadOnly
       || homeworkNotOpen(item)
       || item.canOpen === false
       || homeworkEnded(item, job)
@@ -4751,6 +5073,7 @@ function paperActions(item, job, preview) {
   const verified
     = job?.savedVerified && job?.paperRevision && ["saved", "waiting"].includes(job.status)
   const synced = !preview?.failed && job?.paperRevision === preview?.paperRevision
+    && !!job?.savedVerified === !!preview?.verified
   const own = !unavailable && !busy && !resume && !gate && synced && !!preview?.questions?.length
   const editable = !!(own && item.type !== 6 && direct && !job?.savedVerified && !confirmPaper)
   const submit = !!(own && item.type !== 6 && ((direct && job?.appStarted) || verified))
@@ -4808,8 +5131,10 @@ function updatePaperButtons(item, job, preview, actions) {
       && !!manual
       && !preview?.questions?.length
       && !preview?.failed
-  placeholder.setAttribute("aria-disabled", String(!canBegin))
-  placeholder.tabIndex = canBegin
+  const retry = finished && preview?.failed && !preview.loading
+  const enabled = canBegin || (retry && !busy)
+  placeholder.setAttribute("aria-disabled", String(!enabled))
+  placeholder.tabIndex = enabled
     ? 0
     : -1
   placeholder.title = canBegin ? "开始手动答题" : ""
@@ -4830,6 +5155,10 @@ function updatePaperButtons(item, job, preview, actions) {
                 : confirmStart?.action === "begin"
                   ? "开始手动答题"
                   : "未开始作答"
+  if (retry) {
+    placeholder.title = "重新读取题目"
+    placeholder.textContent = "预览失败，点击重试"
+  }
   adopt.hidden = !resume || confirming
   adopt.disabled = busy
   adopt.textContent = manageAfterStart(item, job)
@@ -4894,7 +5223,7 @@ function updatePaperButtons(item, job, preview, actions) {
         : "官方页面"
   official.title = manual || ""
   explain.hidden = !finished || item.locked || !!job?.hasAnswers || item.type !== 6
-  explain.disabled = busy
+  explain.disabled = busy || !!state.homeworkReadOnly
   explain.textContent = job?.reviewError || planRequestError
     ? "重试解析"
     : "生成解析"
@@ -4904,7 +5233,21 @@ function updatePaperMessage(item, job, preview, actions) {
   const stage = homeworkStage(job)
   const waiting = job?.status === "waiting" && !actions.finished
   let markup = ""
-  if (confirmPaper) {
+  if (state.homeworkReadOnly) {
+    markup = homeworkReadOnlyMessage
+  }
+  else if (actions.completed && preview?.failed && !preview.loading) {
+    markup = [
+      esc(preview.message || "题目预览加载失败"),
+      Number.isFinite(item.score) && `得分 ${esc(item.score)}`,
+    ].filter(Boolean).join(" · ")
+  }
+  else if (actions.completed && item.type !== 6 && !job?.reviewPending && !job?.reviewError) {
+    markup = !preview?.questions?.length && Number.isFinite(item.score)
+      ? `得分 ${esc(item.score)}`
+      : homeworkStageMarkup(item, job)
+  }
+  else if (confirmPaper) {
     markup = esc(confirmPaper.message)
   }
   else if (confirmStart) {
@@ -4983,6 +5326,8 @@ function showHomeworkJob() {
     return
   const item = planItem
   const job = homeworkJobFor(item)
+  if (overwritePrompt && (overwritePrompt.view !== planRevision || !canEditAdopted(item, overwritePrompt.revision)))
+    finishOverwrite()
   const owner = state.profile?.id
   const revision = planRevision
   const preview = homeworkPreview
@@ -4991,6 +5336,8 @@ function showHomeworkJob() {
     confirmPaper
     && (confirmPaper.itemId !== item.id
       || confirmPaper.revision !== job?.paperRevision
+      || confirmPaper.verified !== !!job?.savedVerified
+      || confirmPaper.issue !== job?.submissionIssue
       || job?.status === "submitted"
       || job?.submissionIssue === "uncertain"
       || item.completed)
@@ -5008,15 +5355,21 @@ function showHomeworkJob() {
   const key = JSON.stringify([
     owner,
     item.id,
+    preview?.paperFingerprint,
     job?.generatedAt,
     job?.comparisonRevision,
     job?.modifiedCount,
   ])
-  const data = homeworkAnswers.get(key)
+  const data = job?.hasAnswers && homeworkAnswers.get(key)
+  // A preview after sign-in can already show a newer paper than the saved
+  // explanation. A completed local history entry may only have a summary.
+  const matches = !preview?.paperFingerprint || preview.paperFingerprint === data?.paperFingerprint
   paperView.render({
+    draftKey: job && `${owner}:${job.id}`,
     questions: preview?.questions,
     responses: preview?.responses,
-    explanations: preview?.explanations || data?.answers,
+    paperRevision: preview?.paperRevision,
+    explanations: preview?.explanations || (matches ? data?.answers : undefined),
     generatedAt: preview?.paperRevision === job?.paperRevision
       ? job?.generatedAt
       : undefined,
@@ -5032,7 +5385,7 @@ function showHomeworkJob() {
     return
   const loading = {}
   homeworkAnswers.set(key, loading)
-  api(`/homework/answers?id=${encodeURIComponent(item.id)}`)
+  api(`/homework/answers?id=${encodeURIComponent(job.id)}`)
     .then((value) => {
       if (owner !== state.profile?.id || homeworkAnswers.get(key) !== loading)
         return
@@ -5059,10 +5412,15 @@ async function loadHomeworkJobs({ local = false } = {}) {
   const result = await api(local ? "/homework/jobs?local=1" : "/homework/jobs?background=1")
   if (owner !== state.profile?.id || request < homeworkJobsApplied)
     return
+  checkHomeworkRows(result?.jobs)
   homeworkJobsApplied = request
   homeworkScheduledStart = result.scheduledStart === true
   const changed = JSON.stringify(homeworkJobs) !== JSON.stringify(result.jobs)
   homeworkJobs = result.jobs
+  for (const job of homeworkJobs) {
+    if (job.savedVerified && job.savedDraftRevision)
+      paperView.markSaved(`${owner}:${job.id}`, job.savedDraftRevision)
+  }
   const processing = new Set(
     homeworkJobs
       .filter(job => activeHomeworkStates.has(job.status))
@@ -5079,6 +5437,7 @@ async function loadHomeworkJobs({ local = false } = {}) {
     const job = planItem && homeworkJobFor(planItem)
     if (
       planItem
+      && !homeworkCompleted(planItem, job, homeworkPreview)
       && job?.status === "external"
       && job.officialHandoff
       && homeworkPreview?.officialAction === "start"
@@ -5096,6 +5455,7 @@ async function loadHomeworkJobs({ local = false } = {}) {
       && !homeworkPreview?.failed
       && job?.appStarted
       && ((job.paperRevision && job.paperRevision !== homeworkPreview?.paperRevision)
+        || (job.paperRevision && !!job.savedVerified !== !!homeworkPreview?.verified)
         || (job.status === "submitted"
           && homeworkPreview?.status !== "submitted"
           && homeworkPreview?.status !== "pending")
@@ -5114,11 +5474,22 @@ async function loadHomeworkJobs({ local = false } = {}) {
     }
   }
 }
-async function notifyHomeworkPolicyChange(owner, courseId) {
+async function notifyHomeworkPolicyChange(owner, courseId, submit) {
   const key = `${owner}:${courseId}`
-  if (homeworkPolicyNotices.has(key))
+  if (!submit && homeworkPolicyNotices.has(key))
     return
   await loadHomeworkJobs()
+  if (owner !== state.profile?.id)
+    return
+  if (submit && submit !== "off") {
+    const planned = homeworkJobs.filter(job => String(job.courseId) === String(courseId)
+      && job.status === "waiting" && job.submitAt > Date.now())
+    if (planned.length) {
+      const times = planned.map(job => `${job.title} ${new Date(job.submitAt).toLocaleString("zh-CN", { hour12: false })}`)
+      toast(`以下作业仍按原计划交卷：${times.join("、")}`)
+      return
+    }
+  }
   if (
     owner !== state.profile?.id
     || homeworkPolicyNotices.has(key)
@@ -5131,19 +5502,34 @@ async function notifyHomeworkPolicyChange(owner, courseId) {
   homeworkPolicyNotices.add(key)
   toast("仅自动处理登录后新发现的作业，已关闭的操作会在发送前复核")
 }
-function saveHomeworkCoursePolicy(owner, courseId, fields) {
-  let next = settings.homeworkCoursePolicies
-  for (const [field, value] of Object.entries(fields))
-    next = window.pojingAIPolicy.updatePolicy(next, owner, courseId, field, value)
-  if (
-    JSON.stringify(next[owner]?.[courseId])
-    === JSON.stringify(settings.homeworkCoursePolicies[owner]?.[courseId])
-  ) {
-    return
+async function saveHomeworkCoursePolicy(owner, courseId, fields) {
+  const saved = await saveSettings(() => {
+    if (owner !== state.profile?.id)
+      return
+    let next = settings.homeworkCoursePolicies
+    let patch = fields
+    if (fields.autoStart && !["off", "inherit"].includes(fields.autoStart)) {
+      const previous = next[owner]?.[courseId]?.generate
+      const models = connectionData.connections || []
+      if (!models.length)
+        return
+      // A model switch can still be saving when a second edit changes the delay.
+      const generate = models.find(model => model.id === previous)?.id || models[0].id
+      patch = { ...fields, generate }
+    }
+    for (const [field, value] of Object.entries(patch))
+      next = window.pojingAIPolicy.updatePolicy(next, owner, courseId, field, value)
+    return { homeworkCoursePolicies: next }
+  })
+  if (owner !== state.profile?.id)
+    return false
+  if (!saved) {
+    delete $("#course-ai-rows").dataset.signature
+    renderCoursePolicies()
+    return false
   }
-  settings.homeworkCoursePolicies = next
-  saveSettings()
-  notifyHomeworkPolicyChange(owner, courseId).catch(() => {})
+  notifyHomeworkPolicyChange(owner, courseId, fields.submit).catch(() => {})
+  return true
 }
 $("#homework-plan-explanation").onclick = requestHomeworkExplanation
 async function visitOfficialHomework() {
@@ -5175,19 +5561,27 @@ $("#homework-plan-manual").onclick = visitOfficialHomework
 $("#homework-placeholder").onclick = () => {
   if ($("#homework-placeholder").getAttribute("aria-disabled") !== "false")
     return
+  if (homeworkPreview?.failed)
+    return loadHomeworkPreview(planItem, planRevision, { refresh: true })
   if ([5, 9].includes(planItem.type))
     runPaperAction("begin")
   else visitOfficialHomework()
 }
 // First read the platform copy. Only the affirmative choice can unlock this revision.
 let overwritePrompt = null
+function canEditAdopted(item, revision) {
+  const job = homeworkJobFor(item)
+  return item === planItem && !!revision && job?.paperRevision === revision
+    && job.interactive && job.appStarted && ["active", "ready"].includes(job.status)
+    && !job.savedVerified && !job.submissionIssue && !job.reviewPending
+    && !homeworkCompleted(item, job, homeworkPreview)
+    && !homeworkEnded(item, job) && !homeworkNotOpen(item) && item.canOpen !== false
+}
 function offerOverwrite(item, job) {
   if (
     !(job?.adoptedAnswerCount > 0)
     || job.overwriteAnswers
-    || !job.paperRevision
-    || job.savedVerified
-    || job.status === "submitted"
+    || !canEditAdopted(item, job.paperRevision)
     || !$("#homework-plan-dialog").open
     || $("#homework-plan-dialog").classList.contains("closing")
   ) {
@@ -5222,7 +5616,7 @@ async function finishOverwrite(allow = false, keep = false) {
   ) {
     return
   }
-  if (prompt.revision !== homeworkJobFor(planItem)?.paperRevision) {
+  if (!canEditAdopted(planItem, prompt.revision)) {
     toast("试卷有更新，已保留原答案")
     return
   }
@@ -5278,8 +5672,7 @@ async function runPaperAction(action, entries, options = {}) {
     if (
       !job?.adoptedAnswerCount
       || job.overwriteAnswers
-      || !job.paperRevision
-      || options.revision !== job.paperRevision
+      || !canEditAdopted(item, options.revision)
     ) {
       return
     }
@@ -5290,15 +5683,17 @@ async function runPaperAction(action, entries, options = {}) {
   ) {
     return
   }
+  const jobsAtStart = homeworkJobsApplied
+  const login = homeworkEpoch
   let acquired
-  if (!owner)
+  if (!owner || state.homeworkReadOnly)
     return
   if (
     (action === "generate" || (action === "adopt" && manageAfterStart(item, job)))
     && !job?.hasAnswers
     && !connectionData.connections?.length
   ) {
-    toast("请先配置 API 连接")
+    missingConnection()
     return
   }
   if ([5, 9].includes(item.type) && !job?.appStarted && ["begin", "generate"].includes(action)) {
@@ -5323,12 +5718,20 @@ async function runPaperAction(action, entries, options = {}) {
     begin: "正在开始作答",
     generate: "模型生成答案中",
     retry: job?.startUnconfirmed ? "正在核对开卷状态" : "正在重试",
-    submit: "正在提交试卷",
+    submit: "正在核对交卷条件",
   }[action]
   showHomeworkJob()
   pendingPlanRequests++
   try {
-    const input = { id: item.id, owner }
+    const input = {
+      id: action === "retry" && job
+        ? job.id
+        : item.id,
+      owner,
+      ...(examNumber(item) && {
+        examId: examNumber(item),
+      }),
+    }
     if (retrySave)
       input.revision = job.paperRevision
     if (action === "generate" && options.revision)
@@ -5338,15 +5741,22 @@ async function runPaperAction(action, entries, options = {}) {
     if (action === "submit")
       Object.assign(input, { entries, confirmed: true, revision: job?.paperRevision })
     const result = await api(`/homework/${action}`, input)
-    if (owner !== state.profile?.id)
+    if (owner !== state.profile?.id || login !== homeworkEpoch)
       return
-    if (result.job && item.id === result.job.id) {
+    if (result.job && sameHomework(item, result.job)) {
       acquired = result.job
-      homeworkJobs = [
-        ...homeworkJobs.filter(other => other.id !== item.id),
-        result.job,
-      ]
-      renderHomework()
+      if (action === "submit" && acquired.savedVerified)
+        paperView.markSaved(`${owner}:${acquired.id}`, acquired.savedDraftRevision)
+      // A poll can finish after the server handled this action but before
+      // its HTTP reply arrives. Never overwrite that newer state on arrival.
+      if (jobsAtStart === homeworkJobsApplied || result.job.status === "submitted") {
+        homeworkJobsApplied = ++homeworkJobsRequest
+        homeworkJobs = [
+          ...homeworkJobs.filter(other => !sameHomework(other, result.job)),
+          result.job,
+        ]
+        renderHomework()
+      }
     }
     await loadHomeworkJobs({ local: true })
     if (
@@ -5358,15 +5768,17 @@ async function runPaperAction(action, entries, options = {}) {
     ) {
       await loadHomeworkPreview(item, revision)
     }
-    if (action === "submit")
+    if (action === "submit" && login === homeworkEpoch)
       loadHomework({ force: true, quiet: true }).catch(() => {})
   }
   catch (error) {
+    if (login !== homeworkEpoch)
+      return
     if (revision === planRevision)
       planRequestError = error.message
     if (owner === state.profile?.id)
       await loadHomeworkJobs({ local: true }).catch(() => {})
-    if (owner === state.profile?.id && error.name !== "AbortError") {
+    if (login === homeworkEpoch && owner === state.profile?.id && error.name !== "AbortError") {
       const code
         = action === "submit"
           ? "homework-submit"
@@ -5402,11 +5814,12 @@ async function runPaperAction(action, entries, options = {}) {
     && revision === planRevision
     && owner === state.profile?.id
     && $("#homework-plan-dialog").open
-    && acquired.paperRevision === homeworkJobFor(item)?.paperRevision
+    && canEditAdopted(item, acquired.paperRevision)
   ) {
-    if (!unlock && acquired.adoptedAnswerCount > 0 && !acquired.overwriteAnswers)
-      offerOverwrite(item, acquired)
-    else if (manageAfterStart(item, acquired))
+    const current = homeworkJobFor(item)
+    if (!unlock && current.adoptedAnswerCount > 0 && !current.overwriteAnswers)
+      offerOverwrite(item, current)
+    else if (manageAfterStart(item, current))
       await runPaperAction("generate", undefined, { revision: acquired.paperRevision })
   }
 }
@@ -5442,6 +5855,8 @@ $("#homework-plan-submit").onclick = () => {
     confirmPaper = {
       itemId: item.id,
       revision: job?.paperRevision,
+      verified: !!job?.savedVerified,
+      issue: job?.submissionIssue,
       at: performance.now(),
       message: "已全部作答，确认提交试卷？",
     }
@@ -5457,6 +5872,8 @@ $("#homework-plan-submit").onclick = () => {
   if (
     current.itemId !== item.id
     || current.revision !== job?.paperRevision
+    || current.verified !== !!job?.savedVerified
+    || current.issue !== job?.submissionIssue
     || !job?.paperRevision
   ) {
     toast("作业状态已更新，请重新核对")
@@ -5498,7 +5915,7 @@ $("#homework-plan-cancel").onclick = async () => {
   pendingPlanRequests++
   try {
     await api("/homework/cancel", {
-      id: item.id,
+      id: job.id,
       owner,
       ...(retryPending
         ? { retryAt: job.retryAt }
@@ -5761,11 +6178,7 @@ function renderCoursePolicies({ animate = false } = {}) {
   const rows = $("#course-ai-rows")
   const owner = state.profile?.id
   const policies = settings.homeworkCoursePolicies?.[owner] || {}
-  const models = [
-    ...(connectionData.connections || []),
-  ].sort(
-    (a, b) => (a.addedOrder ?? 0) - (b.addedOrder ?? 0),
-  )
+  const models = connectionData.connections || []
   const paintList = (list, paint) =>
     animate && !reducedMotion()
       ? window.pojingMotion.animateListChange(list, paint)
@@ -5820,10 +6233,10 @@ function renderCoursePolicies({ animate = false } = {}) {
           : "<p class=\"policy-empty\">尚未添加课程</p>"
         manager.querySelectorAll("[data-policy-remove]").forEach(
           button =>
-            (button.onclick = () => {
+            (button.onclick = async () => {
               if (owner !== state.profile?.id)
                 return
-              saveHomeworkCoursePolicy(owner, button.dataset.policyRemove, {
+              const removed = await saveHomeworkCoursePolicy(owner, button.dataset.policyRemove, {
                 generate: "inherit",
                 submit: "inherit",
                 manualStart: "inherit",
@@ -5831,9 +6244,8 @@ function renderCoursePolicies({ animate = false } = {}) {
                 targetCorrect: "inherit",
                 targetRate: "inherit",
               })
-              aiAttempted.clear()
-              renderCoursePolicies({ animate: true })
-              queueAI()
+              if (removed)
+                renderCoursePolicies({ animate: true })
             }),
         )
       })
@@ -5850,7 +6262,7 @@ function renderCoursePolicies({ animate = false } = {}) {
             const id = esc(course.id)
             const name = esc(course.name)
             const row = `<div class="course-policy-row" data-course-row="${id}"><strong title="${name}">${name}</strong>`
-            const policy = window.pojingAIPolicy.resolvePolicy(
+            const policy = window.pojingAIPolicy.resolveHomeworkPolicy(
               { courseAIPolicies: settings.homeworkCoursePolicies },
               owner,
               course.id,
@@ -5912,9 +6324,17 @@ function renderCoursePolicies({ animate = false } = {}) {
                     ]),
                   ])
                 : unavailable("choice", "自动生成")
+            const submitMode = policy.invalidSubmitMode
+              ? ""
+              : policy.submit ? policy.submitMode : "off"
             const submit
               = enabled && model
-                ? choice("submit", "交卷方式", policy.submit ? policy.submitMode : "off", [
+                ? choice("submit", "交卷方式", submitMode, [
+                    ...(policy.invalidSubmitMode
+                      ? [
+                          ["", "仅保存，请重选交卷方式"],
+                        ]
+                      : []),
                     ["off", "仅保存"],
                     ["immediate", "保存后交卷"],
                     ["2min", "保存后 2 分钟交卷"],
@@ -5935,28 +6355,33 @@ function renderCoursePolicies({ animate = false } = {}) {
       : "<p class=\"policy-empty\">尚未添加课程</p>"
     rows
       .querySelectorAll(".policy-model-unavailable:not(:disabled)")
-      .forEach(button => (button.onclick = () => toast("请先配置 API 连接")))
+      .forEach(button => (button.onclick = missingConnection))
     rows.querySelectorAll("[data-policy-submit]").forEach(
       select =>
-        (select.onchange = () => {
+        (select.onchange = async () => {
           if (owner !== state.profile?.id)
             return
-          saveHomeworkCoursePolicy(owner, select.dataset.policySubmit, { submit: select.value })
-          if (select.value === "on")
+          const submit = select.value
+          if (!(await saveHomeworkCoursePolicy(owner, select.dataset.policySubmit, { submit })))
+            return
+          if (!select.isConnected || select.value !== submit)
+            renderCoursePolicies()
+          if (submit === "on")
             toast("截止前 2–3 分钟随机交卷，未完成则保存后即交")
-          if (select.value === "2min")
+          if (submit === "2min")
             toast("保存核对后等 2 分钟交卷")
         }),
     )
     rows.querySelectorAll("[data-target-correct]").forEach(
       input =>
-        (input.onchange = () => {
+        (input.onchange = async () => {
           if (owner !== state.profile?.id)
             return
           const value = readTargetRate(input)
-          if (value === null)
+          if (value === null || !(await saveHomeworkCoursePolicy(owner, input.dataset.targetCorrect, { targetRate: value })))
             return
-          saveHomeworkCoursePolicy(owner, input.dataset.targetCorrect, { targetRate: value })
+          if (!input.isConnected || Number(input.value) !== value)
+            renderCoursePolicies()
           toast(
             value === 100
               ? "100% 时不修改模型答案"
@@ -5967,19 +6392,17 @@ function renderCoursePolicies({ animate = false } = {}) {
     window.refreshSelects?.(rows)
     rows.querySelectorAll("[data-policy-field]").forEach(
       input =>
-        (input.onchange = () => {
+        (input.onchange = async () => {
           if (owner !== state.profile?.id)
             return
           const course = input.dataset.policyCourse
           const field = input.dataset.policyField
           const fields = { [field]: input.value }
-          if (field === "autoStart" && input.value !== "off") {
-            const previous = policies[course]?.generate
-            fields.generate = models.find(model => model.id === previous)?.id || models[0].id
-            if ((policies[course]?.targetRate ?? 100) === 100)
-              toast("预计正确率 100%，不修改模型答案")
-          }
-          saveHomeworkCoursePolicy(owner, course, fields)
+          const starting = field === "autoStart" && input.value !== "off"
+          if (!(await saveHomeworkCoursePolicy(owner, course, fields)))
+            return
+          if (starting && (settings.homeworkCoursePolicies[owner]?.[course]?.targetRate ?? 100) === 100)
+            toast("预计正确率 100%，不修改模型答案")
           renderCoursePolicies()
           rows
             .querySelector(
@@ -5990,20 +6413,22 @@ function renderCoursePolicies({ animate = false } = {}) {
     )
   })
 }
-$("#course-ai-add-form").onsubmit = (e) => {
+$("#course-ai-add-form").onsubmit = async (e) => {
   e.preventDefault()
   const course = $("#course-ai-add").value
   const owner = state.profile?.id
   if (!owner || !course)
     return
   const first = !Object.keys(settings.homeworkCoursePolicies[owner] || {}).length
-  saveHomeworkCoursePolicy(owner, course, {
+  const added = await saveHomeworkCoursePolicy(owner, course, {
     generate: "off",
     submit: "off",
     manualStart: "on",
     autoStart: "off",
     targetRate: 100,
   })
+  if (!added)
+    return
   renderCoursePolicies({ animate: true })
   if (first)
     offerSpeechDeployment(owner)
@@ -6075,8 +6500,8 @@ async function openOfficial(id, unfinished = false, activity = null) {
   const surface = $("#official-surface")
   surface.textContent = ""
   surface.setAttribute("aria-busy", "true")
-  $("#official-course-title").textContent
-    = officialHomework?.item.title || course?.name || "雨课堂课程"
+  const title = $("#official-course-title")
+  title.textContent = title.title = officialHomework?.item.title || course?.name || "雨课堂课程"
   tab("official-page")
   syncOfficialOverlays()
   const bounds = officialBounds()
@@ -6375,9 +6800,10 @@ function renderOfficialAI() {
   button.hidden = !officialHomework
   button.textContent = officialHomework?.manual ? "返回并核对" : "作业详情"
   const tip = $("#official-homework-hint")
-  tip.hidden = !officialHomework?.needsStart
+  const readOnly = state.homeworkReadOnly && officialHomework?.manual
+  tip.hidden = !readOnly && !officialHomework?.needsStart
   if (!tip.hidden)
-    tip.textContent = "若未开始，请手动点击「开始答题」，再返回破镜托管答题。"
+    tip.textContent = readOnly ? "破镜已暂停作答，请在官方页面完成。" : "若未开始，请手动点击「开始答题」，再返回破镜托管答题。"
 }
 $("#official-homework-explanation").onclick = () => {
   if (!officialHomework)
@@ -6394,6 +6820,8 @@ $("#official-homework-explanation").onclick = () => {
 }
 
 function createChatThread() {
+  if (chatState.threads.length >= window.pojingChatFiles.maxThreads)
+    return null
   const thread = {
     id: crypto.randomUUID(),
     title: "新对话",
@@ -6405,7 +6833,17 @@ function createChatThread() {
   chatState.threads.unshift(thread)
   return thread
 }
-function newChat() {
+function chatLimitHint() {
+  toast(`已达到 ${window.pojingChatFiles.maxThreads} 个对话，请先删除不需要的对话`, null, "chat-limit")
+}
+function emptyChat(thread) {
+  return !thread.messages.length && !thread.draftText && !thread.draftAttachments?.length
+}
+function newChat({ moveDraft = false } = {}) {
+  if (!state.profile?.id) {
+    $("#chat-input").focus()
+    return
+  }
   if (chatState.loading || chatState.loadError || chatComposing) {
     toast(
       chatComposing
@@ -6418,11 +6856,13 @@ function newChat() {
   }
   const current = chatState.threads.find(thread => thread.id === chatState.active)
   const input = $("#chat-input")
-  if (current && !current.messages.length) {
+  if (moveDraft && (!current || chatState.busy || chatAttaching || (!input.value.trim() && !chatDraft.length)))
+    return
+  if (current && emptyChat(current)) {
     input.focus()
     return
   }
-  const empty = chatState.threads.find(thread => !thread.messages.length)
+  const empty = chatState.threads.find(emptyChat)
   if (!empty && chatState.busy) {
     toast("请先停止当前生成")
     return
@@ -6430,11 +6870,24 @@ function newChat() {
   const choices = chatGreetings.filter(greeting => greeting !== chatGreeting)
   chatGreeting = choices[Math.floor(Math.random() * choices.length)]
   const thread = empty || createChatThread()
-  if (!chatState.active && !empty) {
+  if (!thread) {
+    chatLimitHint()
+    return
+  }
+  if ((!chatState.active || moveDraft) && (input.value || chatDraft.length)) {
     thread.draftText = input.value
     thread.draftAttachments = chatDraft.slice()
+    chatSession?.changedDrafts.add(thread.id)
   }
-  selectChat(thread.id, { created: !empty })
+  if (moveDraft) {
+    thread.connectionId = current.connectionId || chatState.connectionId
+    current.draftText = ""
+    current.draftAttachments = []
+    delete current.draftTooLarge
+    chatSession.changedDrafts.add(current.id)
+    showChatDraft(current)
+  }
+  selectChat(thread.id, { created: !empty || moveDraft })
   input.focus()
 }
 let chatSaveQueue = Promise.resolve()
@@ -6442,11 +6895,13 @@ let chatSaveTimer
 let chatComposing = false
 let chatAttaching = null
 let chatSession
+const interruptedDrafts = new Map()
+const unsentTurns = new WeakMap()
 const chatDraft = []
 function currentChatSession(session) {
   return !!session && session === chatSession && session.owner === state.profile?.id
 }
-function saveChats() {
+function saveChats({ remove } = {}) {
   clearTimeout(chatSaveTimer)
   chatSaveTimer = null
   const session = chatSession
@@ -6455,12 +6910,16 @@ function saveChats() {
   const revision = ++session.revision
   if (session.owner === state.sessionRestore?.checkingOwner)
     return Promise.resolve(false)
-  const threads = JSON.parse(JSON.stringify(chatState.threads))
   const task = chatSaveQueue
     .catch(() => {})
     .then(async () => {
       if (!currentChatSession(session) || session.owner === state.sessionRestore?.checkingOwner)
         return false
+      // A previous queued deletion may have just succeeded. Serialize only
+      // when this write reaches the front, so it can't resurrect that thread.
+      const threads = remove
+        ? chatState.threads.filter(t => t !== remove)
+        : chatState.threads
       const result = await api(
         "/ai/chats/save",
         { owner: session.owner, threads },
@@ -6473,6 +6932,8 @@ function saveChats() {
       if (result?.saved !== true)
         throw new Error("未收到保存确认")
       session.saved = revision
+      if (session.saved === session.revision)
+        session.changedDrafts.clear()
       globalThis.pojingDesktop?.reportError?.("chat-history", false)
       return true
     })
@@ -6508,10 +6969,15 @@ function rememberChatDraft() {
   if (!thread) {
     if (!chatDraft.length && (chatComposing || !text.trim()))
       return
-    thread = createChatThread()
+    thread = chatState.threads.find(emptyChat) || createChatThread()
+    if (!thread)
+      return
     chatState.active = thread.id
     renderChatThreads()
   }
+  // Typing can give the first draft an owner before its first file is ready.
+  if (chatAttaching)
+    chatAttaching.thread ??= thread
   const attachments = thread.draftAttachments || []
   const changed
     = chatDraft.length !== attachments.length || chatDraft.some((file, i) => file !== attachments[i])
@@ -6520,8 +6986,15 @@ function rememberChatDraft() {
     thread.draftAttachments = chatDraft.slice()
   if (changedText)
     thread.draftText = text
-  if (changed || changedText)
+  if (changed || changedText) {
+    if (thread.draftTooLarge && !thread.draftText.trim() && !chatDraft.length) {
+      delete thread.draftTooLarge
+      renderChatDraft()
+    }
+    chatSession.changedDrafts.add(thread.id)
     scheduleChatSave()
+  }
+  return thread
 }
 function showChatDraft(thread) {
   const input = $("#chat-input")
@@ -6533,26 +7006,128 @@ function showChatDraft(thread) {
   chatDraft.push(...(thread?.draftAttachments || []))
   renderChatDraft()
 }
+function holdChatDrafts() {
+  if (chatSession?.owner && chatSession !== leavingChat) {
+    // An account can expire between edits in different threads. Keep only
+    // changed draft fields in memory, including an intentional clear.
+    const drafts = chatState.threads
+      .filter(t => t.id !== chatSession.deleting && (chatSession.changedDrafts.has(t.id) || t.id === chatState.sendingDraft?.id))
+      .map(t => ({
+        id: t.id,
+        connectionId: t.connectionId,
+        draftText: t.draftText || "",
+        draftTooLarge: !!t.draftTooLarge,
+        unsent: unsentTurns.get(t),
+        draftAttachments: t.draftAttachments || [],
+        ...(t.id === chatState.sendingDraft?.id
+          ? chatState.sendingDraft
+          : {}),
+      }))
+    if (!chatState.loaded)
+      drafts.push(...(interruptedDrafts.get(chatSession.owner)?.drafts || []))
+    drafts.push(...chatSession.waiting)
+    if (!chatState.active && ($("#chat-input").value.trim() || chatDraft.length)) {
+      drafts.push({
+        id: null,
+        draftText: $("#chat-input").value,
+        draftAttachments: chatDraft.slice(),
+        connectionId: chatState.connectionId,
+      })
+    }
+    if (drafts.length)
+      interruptedDrafts.set(chatSession.owner, { drafts, active: chatState.active })
+  }
+}
+function restoreChatDrafts(session, guestText) {
+  let first = chatState.threads[0]
+  const recovered = interruptedDrafts.get(session.owner)
+  const drafts = recovered?.drafts || []
+  if (guestText.trim())
+    drafts.push({ id: null, draftText: guestText, draftAttachments: [] })
+  // Restore existing destinations before assigning a blank thread to a
+  // guest question. Never append it to an existing conversation.
+  const byId = new Map(chatState.threads.map(t => [t.id, t]))
+  const place = (target, draft) => {
+    // A failed rollback can leave the provisional turn on disk. Only the
+    // exact unsent request is reversible; never remove another saved reply.
+    const last = target.messages.at(-1)
+    if (draft.unsent && draft.unsent.id === last?.pendingId
+      && last.role === "assistant" && !last.completedAt && !last.content && !last.images?.length
+      && target.messages.at(-2)?.role === "user") {
+      target.messages.splice(-2)
+      if (!target.messages.length)
+        target.title = draft.unsent.originalTitle
+      unsentTurns.set(target, draft.unsent)
+    }
+    target.draftText = draft.draftText
+    target.draftAttachments = draft.draftAttachments
+    if (draft.draftTooLarge)
+      target.draftTooLarge = true
+    else
+      delete target.draftTooLarge
+    target.connectionId = draft.connectionId || target.connectionId
+    session.changedDrafts.add(target.id)
+    if (!draft.id || draft.id === recovered?.active)
+      first = target
+  }
+  for (const draft of drafts) {
+    if (byId.has(draft.id))
+      place(byId.get(draft.id), draft)
+  }
+  for (const draft of drafts) {
+    if (byId.has(draft.id) || (!draft.draftText && !draft.draftAttachments.length))
+      continue
+    const target = chatState.threads.find(emptyChat) || createChatThread()
+    if (target)
+      place(target, draft)
+    else session.waiting.push({ ...draft, id: null })
+  }
+  interruptedDrafts.delete(session.owner)
+  return session.waiting.pop() || first
+}
 async function resetChat() {
+  const owner = state.profile?.id
+  const guestText = owner && !chatSession?.owner
+    ? $("#chat-input").value
+    : ""
+  holdChatDrafts()
   resetChatMenu()
+  chatDeleteId = null
+  setChatDeleteBusy(false)
+  $("#chat-delete-name").textContent = ""
+  $("#chat-image-full").removeAttribute("src")
+  $("#chat-image-full").alt = ""
+  for (const selector of ["#chat-image-dialog", "#chat-delete-dialog"]) {
+    if ($(selector).open)
+      dismissAnimated(selector)
+  }
   chatState.controller?.abort()
   clearTimeout(chatSaveTimer)
   chatSaveTimer = null
   chatComposing = false
   chatAttaching = null
-  const owner = state.profile?.id
-  const session = (chatSession = { owner, revision: 0, saved: 0 })
+  const session = (chatSession = {
+    owner,
+    revision: 0,
+    saved: 0,
+    changedDrafts: new Set(),
+    waiting: [],
+  })
   Object.assign(chatState, {
     threads: [],
     active: null,
     busy: false,
     controller: null,
+    cachingImages: false,
+    sendingDraft: null,
     connectionId: null,
     loaded: false,
     loadError: false,
     loading: !!owner,
   })
-  showChatDraft(null)
+  showChatDraft(guestText
+    ? { draftText: guestText }
+    : null)
   renderChat()
   if (!owner)
     return
@@ -6574,11 +7149,15 @@ async function resetChat() {
         }
       }),
     }))
-    const first = chatState.threads[0]
+    const first = restoreChatDrafts(session, guestText)
     chatState.active = first?.id || null
     chatState.connectionId = first?.connectionId || chatState.connectionId
     syncChatModels()
     chatState.loaded = true
+    if (session.changedDrafts.size)
+      scheduleChatSave()
+    if (first && !first.id)
+      chatLimitHint()
     globalThis.pojingDesktop?.reportError?.("chat-history", false)
     showChatDraft(first)
   }
@@ -6649,6 +7228,11 @@ function restartChatWelcome() {
 document.addEventListener("visibilitychange", restartChatWelcome)
 function selectChat(id, { restartWelcome = true, created = false } = {}) {
   const thread = chatState.threads.find(t => t.id === id)
+  if (!chatState.active && !created && thread && chatState.threads.length >= window.pojingChatFiles.maxThreads
+    && ($("#chat-input").value.trim() || chatDraft.length || chatSession?.waiting.length)) {
+    chatLimitHint()
+    return
+  }
   const leaving = chatState.active && chatState.active !== id
   if (chatState.active !== id) {
     if (chatComposing) {
@@ -6681,17 +7265,29 @@ function chatTimeMarkup(message) {
     return ""
   return `<time class="chat-time" datetime="${d.toISOString()}">${esc(d.toLocaleString("zh-CN", { hour12: false }))}</time>`
 }
+function chatModelDisabled(data = connectionData) {
+  return !!data.readOnly || chatState.busy || chatState.loading || chatState.loadError
+}
 function syncChatModels(data = connectionData) {
   const picker = $("#chat-model")
   if (!picker)
     return
-  const list = data.connections || []
-  const previous = chatState.connectionId || picker.value
-  const selected = list.find(c => c.id === previous) || list.find(c => c.id === data.activeId) || list[0]
-  picker.innerHTML = `${list.map(c => `<option value="${esc(c.id)}">${esc(connectionModelLabel(c))}</option>`).join("")}<option value="__configure">配置新连接</option>`
-  picker.value = selected?.id || "__configure"
+  const list = data.readOnly
+    ? []
+    : data.connections || []
+  const bound = chatState.threads.find(thread => thread.id === chatState.active)?.connectionId
+  const previous = bound || chatState.connectionId || picker.value
+  const selected = list.find(c => c.id === previous)
+    || (!bound && (list.find(c => c.id === data.activeId) || list[0]))
+  const missing = bound && !selected && list.length > 0
+  picker.innerHTML = `${missing ? "<option value=\"\" hidden>请重新选择模型</option>" : ""}${list.map(c => `<option value="${esc(c.id)}">${esc(connectionModelLabel(c))}</option>`).join("")}<option value="__configure">配置新连接</option>`
+  picker.value = missing
+    ? ""
+    : selected?.id || "__configure"
   chatState.connectionId = selected?.id || ""
-  picker.disabled = chatState.busy
+  if (data.readOnly)
+    picker.options[0].textContent = "连接暂不可用"
+  picker.disabled = chatModelDisabled(data)
   window.refreshSelects?.(picker.parentElement)
 }
 function chatFigure(url, name = "AI 生成的图片") {
@@ -6760,8 +7356,11 @@ function chatMessageMarkup(message, index, sourcesExpanded) {
         : `<span class="chat-file">${esc(item.name)}</span>`,
     )
     .join("")
+  const inlineImages = message.images?.length
+    ? window.pojingChatView.imageUrls(message.content)
+    : []
   const images = (message.images || [])
-    .filter(url => !message.content.includes(url))
+    .filter(url => !inlineImages.includes(url))
     .map(url => chatFigure(url))
     .join("")
   const warning = message.imageWarning
@@ -6934,6 +7533,17 @@ const chatResize = new ResizeObserver(() => {
 })
 chatResize.observe($("#chat-messages"))
 chatResize.observe(chatStage)
+function syncChatSend() {
+  const send = $("#chat-send")
+  send.type = chatState.busy ? "button" : "submit"
+  send.disabled = chatState.loading || chatState.loadError || !!chatAttaching
+  send.setAttribute("aria-label", chatAttaching
+    ? "正在处理附件"
+    : chatState.cachingImages
+      ? "停止保存图片"
+      : chatState.busy ? "停止生成" : "发送问题")
+  $("#chat-input").placeholder = chatAttaching ? "正在处理附件…" : "输入问题"
+}
 function renderChat({ restartWelcome = false } = {}) {
   const thread = chatState.threads.find(t => t.id === chatState.active)
   const messages = thread?.messages || []
@@ -6959,12 +7569,10 @@ function renderChat({ restartWelcome = false } = {}) {
   $("#chat-new").disabled = chatState.loading || chatState.loadError
   renderChatMessages(box, messages, !threadChanged)
   renderChatThreads()
-  const send = $("#chat-send")
-  send.type = chatState.busy ? "button" : "submit"
-  send.disabled = chatState.loading || chatState.loadError
-  send.setAttribute("aria-label", chatState.busy ? "停止生成" : "发送问题")
+  syncChatSend()
   $("#chat-input").readOnly = chatState.loading || chatState.loadError
-  $("#chat-model").disabled = chatState.busy
+    || (!!chatState.sendingDraft && chatState.sendingDraft.id === chatState.active)
+  $("#chat-model").disabled = chatModelDisabled()
   $("#chat-attach").disabled
     = chatState.busy || !!chatAttaching || chatState.loading || chatState.loadError
   $("#chat-search").disabled = chatState.busy
@@ -7130,6 +7738,7 @@ document.addEventListener("keydown", (e) => {
     closeChatMenu()
 })
 async function copyChatImage(url) {
+  const session = chatSession
   let data
   if (/^data:image\/svg\+xml;base64,/.test(url)) {
     const image = new Image()
@@ -7144,8 +7753,10 @@ async function copyChatImage(url) {
     data = canvas.toDataURL("image/png")
   }
   else {
-    ;({ data } = await api("/ai/chat-image", { url }))
+    ;({ data } = await api("/ai/chat-image", { url, owner: session?.owner }))
   }
+  if (!currentChatSession(session))
+    return
   if (window.pojingDesktop?.copyChatImage) {
     await window.pojingDesktop.copyChatImage(data)
   }
@@ -7213,6 +7824,16 @@ function renderChatDraft() {
         }<span class="chat-draft-name">${esc(a.name)}</span><button type="button" data-remove-attachment="${i}" aria-label="移除附件">×</button></div>`,
     )
     .join("")
+  const current = chatState.threads.find(thread => thread.id === chatState.active)
+  if (current?.draftTooLarge && current.messages.length) {
+    const move = document.createElement("button")
+    move.type = "button"
+    move.className = "secondary"
+    move.textContent = "移到新对话"
+    move.title = "保留问题和附件，不带之前的对话"
+    move.onclick = () => newChat({ moveDraft: true })
+    box.prepend(move)
+  }
   box.querySelectorAll("[data-remove-attachment]").forEach(
     button =>
       (button.onclick = () => {
@@ -7236,30 +7857,39 @@ async function addChatAttachments(read) {
   }
   // File parsing can finish after the user changes threads. Keep its original
   // destination, even if a different draft is now displayed.
-  const thread = chatState.threads.find(t => t.id === chatState.active)
-  chatAttaching = session
+  const batch = {
+    thread: chatState.threads.find(t => t.id === chatState.active),
+  }
+  chatAttaching = batch
+  syncChatSend()
   $("#chat-attach").disabled = true
-  const active = () =>
-    currentChatSession(session) && (!thread || chatState.threads.includes(thread))
+  const active = () => chatAttaching === batch && currentChatSession(session)
+    && (!batch.thread || (session.deleting !== batch.thread.id && chatState.threads.includes(batch.thread)))
   const destination = () =>
-    !thread || thread.id === chatState.active
+    !batch.thread || batch.thread.id === chatState.active
       ? chatDraft
-      : (thread.draftAttachments ??= [])
+      : (batch.thread.draftAttachments ??= [])
   const append = (attachment) => {
     if (!active())
       return
     const files = destination()
     if (files.length >= 6)
       throw new Error("每条消息最多 6 个附件")
-    const size = a => a.data?.length || a.text?.length || 0
+    const size = a => a.data
+      ? a.data.length - (a.data.indexOf(",") + 1)
+      : a.text?.length || 0
     if (files.reduce((n, a) => n + size(a), size(attachment)) > 32 * 1024 * 1024)
       throw new Error("附件总大小超限")
     files.push(attachment)
     if (files === chatDraft) {
-      rememberChatDraft()
+      if (!rememberChatDraft()) {
+        files.pop()
+        throw new Error("无法创建对话，附件未添加")
+      }
       renderChatDraft()
     }
     else {
+      session.changedDrafts.add(batch.thread.id)
       scheduleChatSave()
     }
   }
@@ -7271,8 +7901,9 @@ async function addChatAttachments(read) {
       toast(error.message, "operation")
   }
   finally {
-    if (chatAttaching === session) {
+    if (chatAttaching === batch) {
       chatAttaching = null
+      syncChatSend()
       $("#chat-attach").disabled = chatState.busy
     }
   }
@@ -7318,7 +7949,10 @@ $("#chat-model").onchange = (e) => {
   if (e.target.value === "__configure") {
     syncChatModels()
     tab("settings")
-    $("#ai-new").click()
+    if (hasUnsavedConnection())
+      connectionForm.elements.name.focus({ preventScroll: true })
+    else
+      $("#ai-new").click()
     $("#ai-form").scrollIntoView({
       behavior: reducedMotion()
         ? "instant"
@@ -7329,8 +7963,10 @@ $("#chat-model").onchange = (e) => {
   }
   chatState.connectionId = e.target.value
   const thread = chatState.threads.find(t => t.id === chatState.active)
-  if (thread)
+  if (thread) {
     thread.connectionId = e.target.value
+    chatSession?.changedDrafts.add(thread.id)
+  }
   saveChats()
 }
 $("#chat-send").onclick = () => {
@@ -7398,72 +8034,13 @@ $("#chat-input").addEventListener("keydown", (event) => {
       $("#chat-form").requestSubmit()
   }
 })
-function chatContext(messages) {
-  // Keep complete turns together. A failed upload must not break the next request.
-  const selected = []
-  for (let i = 0; i < messages.length; i++) {
-    const user = messages[i]
-    const reply = messages[i + 1]
-    if (
-      user.role !== "user"
-      || user.error
-      || user.pending
-      || !(user.content || user.attachments?.length)
-    ) {
-      continue
-    }
-    if (!reply) {
-      selected.push(user)
-    }
-    else if (
-      reply.role === "assistant"
-      && !reply.error
-      && !reply.pending
-      && (reply.content || reply.images?.length)
-    ) {
-      selected.push(user, reply)
-    }
-  }
-  let start = Math.max(0, selected.length - 20)
-  if (selected[start]?.role === "assistant")
-    start++
-  return selected.slice(start).map((message) => {
-    if (message.role === "assistant") {
-      const sources = message.sources?.length
-        ? `\n\n来源：\n${window.pojingChatView.sourcesMarkdown(message.sources)}`
-        : ""
-      return { role: "assistant", content: (message.content || "已生成图片") + sources }
-    }
-    const attachments = message.attachments || []
-    const text = [
-      message.content,
-      ...attachments.filter(a => a.kind === "text").map(a => `\n附件 ${a.name}：\n${a.text}`),
-    ].join("\n")
-    const files = attachments.filter(a => a.kind === "image" || a.kind === "file")
-    if (!files.length)
-      return { role: "user", content: text }
-    const content = [
-      { type: "text", text: text || "请查看附件" },
-    ]
-    for (const file of files) {
-      content.push(
-        file.kind === "image"
-          ? {
-              type: "image_url",
-              image_url: { url: file.data },
-            }
-          : {
-              type: "file",
-              file: { filename: file.name, file_data: file.data },
-            },
-      )
-    }
-    return { role: "user", content }
-  })
-}
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault()
-  if (chatState.busy || chatAttaching || chatComposing || chatState.loading || chatState.loadError)
+  if (chatAttaching) {
+    toast("正在处理附件，请稍后发送", null, "chat-attachments")
+    return
+  }
+  if (chatState.busy || chatComposing || chatState.loading || chatState.loadError)
     return
   const text = $("#chat-input").value.trim()
   const owner = state.profile?.id
@@ -7477,35 +8054,70 @@ $("#chat-form").onsubmit = async (e) => {
     toast("请先登录雨课堂", null, "chat-setup")
     return
   }
-  if (!chatState.connectionId) {
+  const connectionId = chatState.connectionId
+  const selected = connectionData.connections?.find(c => c.id === connectionId)
+  if (!connectionId || !selected || connectionData.readOnly) {
     toast(
-      connectionData.connections?.length
-        ? "请先选择模型"
-        : "请先在设置中添加 AI 连接",
+      connectionData.readOnly
+        ? connectionReadError
+        : connectionData.connections?.length
+          ? "请先选择模型"
+          : "请先在设置中添加 AI 连接",
       null,
       "chat-setup",
     )
     return
   }
+  // Bind both the reply and its optional title to the destination shown at
+  // send time. The history write below may outlive a connection edit.
+  const expectedConnection = { url: selected.url, model: selected.model }
   if (!chatState.active)
     newChat()
   const thread = chatState.threads.find(t => t.id === chatState.active)
-  thread.connectionId = chatState.connectionId
-  const first = !thread.messages.length
-  thread.messages.push({
+  if (!thread)
+    return
+  if (thread.messages.length + 2 > window.pojingChatFiles.maxMessages) {
+    toast("这段对话已达到消息上限，请新建对话", null, "chat-limit")
+    return
+  }
+  const question = {
     role: "user",
     createdAt: Date.now(),
     content: text,
-    attachments: chatDraft.splice(0),
-  })
+    attachments: chatDraft.slice(),
+  }
+  let messages
+  try {
+    messages = window.pojingChatFiles.requestMessages(thread.messages, question)
+  }
+  catch (error) {
+    toast(error.message, null, "chat-limit")
+    return
+  }
+  thread.connectionId = connectionId
+  const first = !thread.messages.length
+  const draft = {
+    id: thread.id,
+    draftText: $("#chat-input").value,
+    draftTooLarge: !!thread.draftTooLarge,
+    draftAttachments: question.attachments,
+    unsent: {
+      id: crypto.randomUUID(),
+      originalTitle: thread.title,
+    },
+  }
+  delete thread.draftTooLarge
+  chatState.sendingDraft = draft
+  thread.messages.push(question)
+  chatDraft.length = 0
   thread.draftText = ""
   thread.draftAttachments = []
   if (first)
     thread.title = window.pojingChatView.title(text || thread.messages[0].attachments[0].name)
-  const messages = chatContext(thread.messages)
   const reply = {
     role: "assistant",
     createdAt: Date.now(),
+    pendingId: draft.unsent.id,
     content: "",
     images: [],
     pending: true,
@@ -7538,9 +8150,19 @@ $("#chat-form").onsubmit = async (e) => {
         renderChat()
     })
   }
+  let savedBeforeSend = false
+  let restoreDraft = true
   try {
-    if (!(await saveChats()))
-      throw new Error("对话未保存，请重试")
+    savedBeforeSend = await saveChats()
+    if (!currentChatSession(session) || controller.signal.aborted)
+      return
+    if (!savedBeforeSend) {
+      toast("对话未保存，请重试")
+      return
+    }
+    chatState.sendingDraft = null
+    restoreDraft = false
+    renderChat()
     const response = await fetch("/api/ai/chat-stream", {
       method: "POST",
       headers: { "X-Local-Token": key, "Content-Type": "application/json" },
@@ -7549,13 +8171,17 @@ $("#chat-form").onsubmit = async (e) => {
         messages,
         latestRequest: text,
         webSearch: $("#chat-search").getAttribute("aria-pressed") === "true",
-        connectionId: thread.connectionId,
+        connectionId,
+        expectedConnection,
       }),
       signal: controller.signal,
     })
     if (!response.ok) {
       const error = await response.json()
-      throw new Error(error.error || "请求失败")
+      throw Object.assign(new Error(error.error || "请求失败"), {
+        requestTooLarge: response.status === 413,
+        connectionChanged: response.status === 409 && error.connectionChanged === true,
+      })
     }
     await window.pojingChatView.readStream(
       response,
@@ -7594,11 +8220,16 @@ $("#chat-form").onsubmit = async (e) => {
         ...window.pojingChatView.imageUrls(reply.content),
       ]),
     ]
+    if (urls.length && currentChatSession(session)) {
+      chatState.cachingImages = true
+      renderChat()
+    }
     for (const url of urls) {
       if (controller.signal.aborted || !currentChatSession(session))
         break
       try {
-        const { data } = await api("/ai/chat-image", { url })
+        const { data } = await api("/ai/chat-image", { url, owner }, { signal: controller.signal })
+        controller.signal.throwIfAborted()
         if (!data)
           throw new Error("图片还未加载")
         if (!currentChatSession(session))
@@ -7606,19 +8237,30 @@ $("#chat-form").onsubmit = async (e) => {
         reply.images = reply.images.filter(u => u !== url)
         if (!reply.images.includes(data))
           reply.images.push(data)
-        reply.content = reply.content.replace(/!\[[^\]]*\]\(([^)]+)\)/g, (full, source) =>
-          source === url
-            ? ""
-            : full)
+        reply.content = window.pojingChatView.removeImage(reply.content, url)
       }
       catch {
-        reply.imageWarning = "图片链接可能过期"
+        reply.imageWarning = controller.signal.aborted ? "已停止保存图片，链接可能过期" : "图片链接可能过期"
       }
     }
   }
   catch (error) {
-    if (currentChatSession(session)) {
+    if (savedBeforeSend && currentChatSession(session)) {
       reply.error = controller.signal.aborted ? "已停止生成" : error.message
+      if ((error.requestTooLarge || error.connectionChanged) && !controller.signal.aborted && !reply.content && !reply.images.length
+        && !thread.draftText && !thread.draftAttachments?.length
+        && (chatState.active !== thread.id || !chatComposing)) {
+        restoreDraft = true
+        if (error.connectionChanged) {
+          toast(error.message)
+        }
+        else {
+          thread.draftTooLarge = messages.length > 1
+          toast(thread.draftTooLarge
+            ? "请求过长，已保留草稿。可减少附件或移到新对话"
+            : "请求过长，已保留草稿。请缩短问题或减少附件")
+        }
+      }
       if (!controller.signal.aborted && error.name !== "AbortError")
         globalThis.pojingDesktop?.reportError?.("chat", "once")
     }
@@ -7627,15 +8269,36 @@ $("#chat-form").onsubmit = async (e) => {
     cancelAnimationFrame(streamFrame)
     clearInterval(progressTimer)
     reply.pending = false
+    delete reply.pendingId
     if (chatState.controller === controller) {
       chatState.busy = false
       chatState.controller = null
+      chatState.cachingImages = false
+      chatState.sendingDraft = null
     }
     if (currentChatSession(session)) {
+      if (restoreDraft) {
+        // Undo a cancelled or rejected turn only in its original conversation.
+        if (chatState.threads.includes(thread) && thread.messages.at(-1) === reply) {
+          thread.messages.splice(-2)
+          if (first)
+            thread.title = draft.unsent.originalTitle
+          if (savedBeforeSend)
+            unsentTurns.set(thread, draft.unsent)
+          thread.draftText = draft.draftText
+          thread.draftAttachments = draft.draftAttachments
+          if (draft.draftTooLarge && thread.draftTooLarge === undefined)
+            thread.draftTooLarge = true
+          session.changedDrafts.add(thread.id)
+          if (chatState.active === thread.id)
+            showChatDraft(thread)
+        }
+      }
       renderChat()
-      const saved = await saveChats().catch(() => false)
+      const saved = savedBeforeSend && await saveChats().catch(() => false)
       if (
         saved
+        && !restoreDraft
         && currentChatSession(session)
         && first
         && !reply.error
@@ -7646,7 +8309,8 @@ $("#chat-form").onsubmit = async (e) => {
         api("/ai/chat-title", {
           owner,
           question: text || `分析附件 ${thread.messages[0].attachments[0]?.name}`,
-          connectionId: thread.connectionId,
+          connectionId,
+          expectedConnection,
         })
           .then((data) => {
             if (currentChatSession(session) && chatState.threads.includes(thread)) {
@@ -7728,30 +8392,69 @@ $("#chat-image-full").addEventListener("contextmenu", (event) => {
 })
 
 let chatDeleteId = null
-$("#chat-delete-cancel").onclick = () => dismissAnimated("#chat-delete-dialog")
+function setChatDeleteBusy(busy) {
+  const confirm = $("#chat-delete-confirm")
+  confirm.disabled = $("#chat-delete-cancel").disabled = busy
+  confirm.classList.toggle("is-loading", busy)
+  confirm.textContent = busy ? "删除中…" : "删除"
+}
+function cancelChatDelete() {
+  if (!chatSession?.deleting)
+    dismissAnimated("#chat-delete-dialog")
+}
+$("#chat-delete-cancel").onclick = cancelChatDelete
 $("#chat-delete-dialog").addEventListener("cancel", (e) => {
   e.preventDefault()
-  dismissAnimated("#chat-delete-dialog")
+  cancelChatDelete()
 })
-window.pojingMotion.attachOutsideDismiss($("#chat-delete-dialog"), () =>
-  dismissAnimated("#chat-delete-dialog"))
-$("#chat-delete-confirm").onclick = task(async () => {
+window.pojingMotion.attachOutsideDismiss($("#chat-delete-dialog"), cancelChatDelete)
+$("#chat-delete-confirm").onclick = async () => {
+  const session = chatSession
   const id = chatDeleteId
   const thread = chatState.threads.find(t => t.id === id)
-  if (thread?.messages.some(m => m.pending))
+  if (!id || !thread || !currentChatSession(session) || session.deleting)
+    return
+  if (session.owner === state.sessionRestore?.checkingOwner) {
+    toast("正在确认登录状态，请稍候")
+    return
+  }
+  session.deleting = id
+  setChatDeleteBusy(true)
+  if (thread.messages.some(m => m.pending))
     chatState.controller?.abort()
-  chatState.threads = chatState.threads.filter(t => t.id !== id)
+  const saved = await saveChats({ remove: thread }).catch(() => false)
+  if (!currentChatSession(session))
+    return
+  session.deleting = null
+  setChatDeleteBusy(false)
+  if (!saved)
+    return
+  chatState.threads = chatState.threads.filter(t => t !== thread)
+  if (!chatState.active) {
+    rememberChatDraft()
+    if (session.waiting.length) {
+      const next = session.waiting.pop()
+      chatState.active = null
+      chatState.connectionId = next.connectionId || null
+      showChatDraft(next)
+      rememberChatDraft()
+      syncChatModels()
+      if (!chatState.active)
+        chatLimitHint()
+    }
+  }
   if (chatState.active === id) {
     chatState.active = null
-    chatDraft.length = 0
-    $("#chat-input").value = ""
+    showChatDraft(null)
     selectChat(chatState.threads[0]?.id || null)
   }
   renderChat()
-  await saveChats()
+  if (id !== chatDeleteId)
+    return
   await dismissAnimated("#chat-delete-dialog")
-  chatDeleteId = null
-})
+  if (currentChatSession(session) && id === chatDeleteId)
+    chatDeleteId = null
+}
 $("#chat-capture-slide").onclick = task(() =>
   addChatAttachments(async (append) => {
     if (!state.lesson)
@@ -7783,6 +8486,7 @@ $("#chat-capture-slide").onclick = task(() =>
 function canPromptUpdate() {
   return (
     updateCanPrompt
+    && !settingsWrite
     && !connectionWrite
     && !connectionTest
     && !loggingOut
@@ -7807,20 +8511,22 @@ function canPromptUpdate() {
     )
   )
 }
-window.pojingFlushChatDrafts = async () => {
+window.pojingFlushChatDrafts = async ({ currentOnly = false } = {}) => {
   const session = chatSession
   const ready = () => !chatState.loading && !chatState.busy && !chatAttaching && !chatComposing
   if (!ready())
     return false
   if (!chatState.loaded || chatState.loadError || !session?.owner) {
     return (
-      !$("#chat-input").value.trim() && !chatDraft.length && session?.saved === session?.revision
+      !interruptedDrafts.size && !$("#chat-input").value.trim() && !chatDraft.length && session?.saved === session?.revision
     )
   }
   if (!currentChatSession(session))
     return false
   try {
     rememberChatDraft()
+    if (session.waiting.length || (!chatState.active && ($("#chat-input").value.trim() || chatDraft.length)))
+      return false
     if (session.saved !== session.revision) {
       const saving
         = session.pending?.revision === session.revision
@@ -7832,14 +8538,23 @@ window.pojingFlushChatDrafts = async () => {
     // A second edit, account change or import during the write invalidates this
     // acknowledgement. Keep the window open until the new state can be saved.
     return ready() && currentChatSession(session) && session.saved === session.revision
+      && (currentOnly || !interruptedDrafts.size)
   }
   catch {
     return false
   }
 }
+window.pojingPrepareQuit = async () => {
+  if (loggingOut)
+    return false
+  if (settingsWrite && !(await settingsWrite))
+    return false
+  return (await window.pojingFlushChatDrafts()) && !loggingOut && !settingsWrite && !connectionWrite && !hasUnsavedConnection() && !paperView.hasUnsaved()
+}
 window.pojingPrepareRestart = async (unattended = false) => {
   const ready = () =>
     canPromptUpdate()
+    && !paperView.hasUnsaved()
     && (!unattended
       || (!hasUnsavedConnection()
         && !$("#homework-plan-dialog").open
@@ -7850,24 +8565,31 @@ window.pojingPrepareRestart = async (unattended = false) => {
 
 let connectionDelete = null
 $("#ai-delete").onclick = () => {
-  const id = connectionForm.elements.id.value
-  if (!id)
+  const id = savedConnection?.id
+  if (!id || connectionWrite)
     return
   connectionDelete = { id, owner: state.profile?.id }
+  const saved = connectionGroups(connectionData).find(group => group.id === id) || savedConnection
   $("#connection-delete-name").textContent
-    = connectionForm.elements.name.value || connectionModels[0]
+    = saved.label || saved.name || saved.models[0]
+  $("#connection-delete-draft").hidden = !hasUnsavedConnection()
   showAnimated("#connection-delete-dialog")
 }
-$("#connection-delete-cancel").onclick = () => dismissAnimated("#connection-delete-dialog")
+function cancelConnectionDelete() {
+  connectionDelete = null
+  return dismissAnimated("#connection-delete-dialog")
+}
+$("#connection-delete-cancel").onclick = cancelConnectionDelete
 $("#connection-delete-dialog").addEventListener("cancel", (e) => {
   e.preventDefault()
-  dismissAnimated("#connection-delete-dialog")
+  cancelConnectionDelete()
 })
-window.pojingMotion.attachOutsideDismiss($("#connection-delete-dialog"), () =>
-  dismissAnimated("#connection-delete-dialog"))
+window.pojingMotion.attachOutsideDismiss($("#connection-delete-dialog"), cancelConnectionDelete)
 $("#connection-delete-confirm").onclick = task(async () => {
   const pending = connectionDelete
-  if (pending && pending.owner === state.profile?.id)
+  if (!pending || !$("#connection-delete-dialog").open)
+    return
+  if (pending.owner === state.profile?.id && pending.id === savedConnection?.id)
     await writeConnection("delete", pending)
   if (connectionDelete === pending) {
     connectionDelete = null
@@ -7886,7 +8608,7 @@ const notificationKey = () => `pojing-learning-notices:${state.profile?.id}`
 const noticeDescriptionFormat = 2
 let activeNotice = null
 function cancelNoticeDetail() {
-  activeNotice?.controller.abort()
+  activeNotice?.controller?.abort()
   activeNotice = null
 }
 function isRecentNotice(at, now) {
@@ -8025,12 +8747,33 @@ function recordNotices(incoming, silentIds) {
       continue
     if (Number.isFinite(entry.at) && entry.at > 0 && previous.at !== entry.at) {
       previous.at = entry.at
-      if (!silent && !isRecentNotice(entry.at, now)) {
+      if (entry.kind !== "学习任务" && !silent && !isRecentNotice(entry.at, now)) {
         previous.read = true
         if (pendingHomeworkDots.delete(entry.id) && !pendingHomeworkDots.size)
           homeworkNavUnread = false
       }
       changed = true
+    }
+    if (entry.kind === "学习任务") {
+      for (const field of [
+        "title",
+        "course",
+        "description",
+        "examKey",
+        "leafKey",
+      ]) {
+        const value = entry[field]
+        if (typeof value === "string" && value.trim() && value !== previous[field]) {
+          previous[field] = value
+          changed = true
+        }
+      }
+      const { deadline } = entry
+      if ((deadline === null || (Number.isFinite(deadline) && deadline >= 0)) && deadline !== previous.deadline) {
+        previous.deadline = deadline
+        changed = true
+      }
+      continue
     }
     if (entry.kind === "课程公告") {
       const title = typeof entry.title === "string"
@@ -8058,6 +8801,8 @@ function recordNotices(incoming, silentIds) {
     localNotices = [
       ...known.values(),
     ].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 150)
+    if (activeNotice?.entry.kind === "学习任务" && $("#notification-detail-dialog").open)
+      renderNoticeDetail(activeNotice.entry)
     renderNotices()
     saveLocalNotices()
   }
@@ -8070,18 +8815,52 @@ function recordCourseNotices(incoming) {
 }
 function recordHomeworkNotices(items, existingIds = []) {
   const silentIds = new Set(existingIds.map(id => `homework:${id}`))
-  const fresh = recordNotices(
-    items.map(item => ({
-      id: `homework:${item.id}`,
+  // Keep the original notice ID (and its read state) when a course item
+  // later appears in the classroom log, or only one source is available.
+  const aliases = new Map()
+  function remember(entry) {
+    // Classroom entries used to store the exam number as a placeholder
+    // leaf. Ignore that alias in notices already saved by those versions.
+    const leaf = entry.leafKey !== entry.examKey?.replace(":exam:", ":") && entry.leafKey
+    for (const key of [entry.id, entry.examKey, leaf]) {
+      if (key)
+        aliases.set(key, entry)
+    }
+  }
+  for (const entry of localNotices) {
+    if (entry.kind === "学习任务")
+      remember(entry)
+  }
+  const incoming = items.map((item) => {
+    const raw = `homework:${item.id}`
+    const exam = item.type === 5 && item.courseId && /^\d{1,30}$/.test(item.examId || item.resourceId)
+    const examKey = exam
+      ? `homework:${homeworkKey(item)}`
+      : undefined
+    const leafKey = exam && item.leafId && item.source !== "classroom-exam" && item.id === `${item.courseId}:${item.leafId}`
+      ? `homework:${item.courseId}:${item.leafId}`
+      : undefined
+    const previous = item.type === 5 && (aliases.get(examKey) || aliases.get(raw) || aliases.get(leafKey))
+    const id = examKey && previous?.examKey && previous.examKey !== examKey
+      ? examKey
+      : previous?.id || raw
+    if (silentIds.has(raw))
+      silentIds.add(id)
+    const entry = {
+      id,
+      examKey,
+      leafKey,
       kind: "学习任务",
       title: item.title,
       course: item.courseName,
       at: item.publishedAt,
-      deadline: item.deadline,
+      deadline: item.deadline ?? (item.deadlineCleared ? null : undefined),
       description: item.description,
-    })),
-    silentIds,
-  )
+    }
+    remember(entry)
+    return entry
+  })
+  const fresh = recordNotices(incoming, silentIds)
   for (const entry of fresh) {
     if (!entry.read)
       pendingHomeworkDots.add(entry.id)
@@ -8112,12 +8891,7 @@ function notificationDate(value) {
       })
     : "时间未知"
 }
-function showNotificationDetail(entry) {
-  if (!state.profile || !localNotices.includes(entry))
-    return
-  cancelNoticeDetail()
-  markNoticesRead(entry.id)
-  renderNotices()
+function renderNoticeDetail(entry) {
   $("#notification-detail-title").textContent = entry.title || entry.kind
   const content = $("#notification-detail-body")
   content.replaceChildren()
@@ -8148,6 +8922,17 @@ function showNotificationDetail(entry) {
       : entry.description || ""
   if (entry.description || announcement)
     content.append(description)
+  return description
+}
+function showNotificationDetail(entry) {
+  if (!state.profile || !localNotices.includes(entry))
+    return
+  cancelNoticeDetail()
+  markNoticesRead(entry.id)
+  renderNotices()
+  const announcement = entry.kind === "课程公告"
+  activeNotice = { entry }
+  const description = renderNoticeDetail(entry)
   if ($("#official-page").classList.contains("hidden")) {
     showAnimated("#notification-detail-dialog")
   }
@@ -8364,8 +9149,7 @@ function applyClassroomFullscreen(enabled) {
   setRoomInteraction(false)
   if (enabled && state.lesson && !settings.fullscreenGuideSeen) {
     showAnimated("#fullscreen-guide")
-    settings.fullscreenGuideSeen = true
-    saveSettings()
+    saveSettings({ fullscreenGuideSeen: true })
   }
   if (!enabled) {
     dismissFullscreenGuide()

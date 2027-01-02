@@ -15,26 +15,33 @@ const { DEFAULT_PORT, localPort } = require("./lib/local-service.cjs")
 
 const standalone = require.main === module
 const { AccountConnections } = require("./lib/account-connections.cjs")
-const { DEFAULT_ORIGIN, rainOrigin } = require("./lib/rain-node.cjs")
+const { DEFAULT_ORIGIN, rainOrigin, savedAccountId } = require("./lib/rain-node.cjs")
 const { resolvePolicy } = require("./public/ai-policy.js")
 const { classroomQuestions, supportsAI } = require("./public/classroom-questions.js")
+const { examNumber } = require("./public/homework-paper.js")
 
 function createServer({
   port = DEFAULT_PORT,
   deferActivation = false,
   platform = new Platform(),
   aiConfig = null,
-  aiOwnerId = null,
+  aiReadOnly = false,
+  aiOwnerId,
   onAIConfig = () => {},
   savedSession = null,
+  temporarySession = false,
   onSession = () => {},
+  onSessionBlocked = () => {},
+  clearOfficialSession = () => {},
   getOfficialCookie = null,
   getOfficialExamSession,
   log = null,
   getAutomationSettings = () => null,
   speech = null,
   homeworkJobs = [],
+  homeworkReadOnly = false,
   onHomeworkJobs = () => {},
+  onHomeworkActivity,
   desktopAlerts = null,
   homeworkDiscovery = [],
   onHomeworkDiscovery = () => {},
@@ -47,7 +54,12 @@ function createServer({
   chatHistory = require("./lib/chat-history.cjs").memoryChatHistory(),
   accountAvatar = require("./lib/account-avatar.cjs").createAccountAvatar(),
 } = {}) {
-  const connections = new AccountConnections(aiConfig, aiOwnerId || savedSession?.profile?.id)
+  const connections = new AccountConnections(
+    aiConfig,
+    aiOwnerId === undefined
+      ? savedAccountId(savedSession)
+      : aiOwnerId,
+  )
   let stopping = false
   let activated = false
   const homework = require("./lib/homework.cjs").createHomeworkService({
@@ -60,42 +72,73 @@ function createServer({
       persist: onObservedExams,
     }),
   })
-  const syncAccount = () => {
-    const legacy = connections.legacy
-    if (!connections.activate(active.profile) || !legacy || connections.legacy)
-      return
-    // Only migration changes the archive on login. Merely switching accounts
-    // (including shutdown) must not trigger another credential write.
+  const syncAccount = (savingSession = false) => {
+    const changed = connections.activate(active.profile)
+    if (!active.profile?.id || (!changed && !savingSession))
+      return true
     try {
-      onAIConfig(connections.export())
+      connections.persistMigration(onAIConfig)
+      return true
     }
     catch {
-      log?.error(new Error("旧版 API 设置迁移未写入，将在下次启动重试"), { source: "server" })
+      // Never let the next login look like the owner of an unbound archive.
+      log?.error(new Error("旧版 API 设置迁移未写入，暂不保存新登录状态"), { source: "server" })
+      return false
     }
   }
-  const syncSession = () => {
+  const syncSession = (savingSession = false) => {
     if (stopping)
       return
     desktopAlerts?.setOwner(active.profile?.id)
     homeworkRunner.syncSession()
     if (active.profile?.id)
       lastVerifiedOwner = active.profile.id
-    syncAccount()
+    return syncAccount(savingSession)
+  }
+  let clearingSession = false
+  let sessionSaveFailed = false
+  function sessionSaveStatus(failed) {
+    if (sessionSaveFailed === failed)
+      return
+    sessionSaveFailed = failed
+    if (failed)
+      log?.error(new Error("本机登录信息未保存"), { source: "server" })
+    desktopAlerts?.report("session-save", failed)
+    if (activated && !stopping && peers.size)
+      emit("state", state())
   }
   const persistSession = () => {
-    syncSession()
-    if (stopping || !active.profile)
+    if (stopping || clearingSession)
       return
+    const ready = syncSession(true)
+    if (!active.profile)
+      return
+    if (!ready) {
+      try {
+        onSessionBlocked(active.profile)
+      }
+      catch {
+        log?.error(new Error("无法暂停恢复上一次登录"), { source: "server" })
+      }
+      return sessionSaveStatus(true)
+    }
     const cookie = active.cookie()
     if (cookie) {
-      onSession({
-        cookie,
-        origin: active.origin,
-        profile: active.profile,
-        checkins: [
-          ...(active.checkins?.values() || []),
-        ],
-      })
+      // A disk error cannot invalidate an already confirmed remote action.
+      try {
+        onSession({
+          cookie,
+          origin: active.origin,
+          profile: active.profile,
+          checkins: [
+            ...(active.checkins?.values() || []),
+          ],
+        })
+      }
+      catch {
+        return sessionSaveStatus(true)
+      }
+      sessionSaveStatus(false)
     }
   }
   let lastVerifiedOwner = savedSession?.profile?.id || platform.profile?.id || null
@@ -138,7 +181,7 @@ function createServer({
           owner,
           epoch,
           getCookie: getOfficialCookie,
-          isCurrent: () => !stopping && lastVerifiedOwner === owner,
+          isCurrent: () => !stopping && !clearingSession && lastVerifiedOwner === owner,
         })
     }
     if (!savedSession?.cookie)
@@ -208,6 +251,38 @@ function createServer({
     sessionRestore.pending = false
     clearTimeout(restoreTimer)
   }
+  async function clearLogin() {
+    clearingSession = true
+    let warning
+    try {
+      // Keep the account and its retry button until the saved login is gone.
+      try {
+        await onSession(null)
+      }
+      catch {
+        throw new PlatformError("本机登录信息未能清除，请检查文件占用后重新退出")
+      }
+      cancelRestore()
+      lastVerifiedOwner = null
+      sessionSaveFailed = false
+      active.logout()
+      homeworkRunner.syncSession()
+      desktopAlerts?.setOwner(null)
+    }
+    finally {
+      try {
+        await clearOfficialSession()
+      }
+      catch {
+        warning = "内置官方页面的数据未能清除，请重启后重试"
+        log?.error(new Error(warning), { source: "server" })
+      }
+      clearingSession = false
+    }
+    return warning
+      ? { warning }
+      : {}
+  }
 
   function selectLoginOrigin(value) {
     if (value === undefined)
@@ -225,10 +300,20 @@ function createServer({
   const lessonAI = new WeakMap()
   const classroomSubmitTimers = new Map()
   let streaming = 0
+  function flushPendingSaves() {
+    if (!activated || stopping)
+      return true
+    if (active.profile && sessionSaveFailed)
+      persistSession()
+    return homeworkRunner.flushProgress() && !clearingSession && !(active.profile && sessionSaveFailed)
+  }
   const canRestart = () =>
     activated
     && !mutation
     && !active.sessionCheck
+    && !active.pendingCheckins?.size
+    && !(active.profile && sessionSaveFailed)
+    && !homeworkRunner.hasUnsavedProgress()
     && !homeworkWrites.size
     && require("./lib/restart-guard.cjs").canRestart({
       lesson: active.lesson,
@@ -296,6 +381,10 @@ function createServer({
     }
     syncAccount()
     const restore = { ...sessionRestore }
+    if (temporarySession)
+      restore.temporary = true
+    if (active.profile && sessionSaveFailed)
+      restore.saveFailed = true
     const checking = active.sessionCheck
     if (
       !active.profile
@@ -308,11 +397,17 @@ function createServer({
     return {
       stateSequence: ++stateSequence,
       sessionRestore: restore,
+      ...(homeworkReadOnly && { homeworkReadOnly: true }),
       profile: active.profile,
       rainOrigin: active.origin || DEFAULT_ORIGIN,
       connection: active.connection,
       lesson: publicLesson(),
-      ai: connections.status(),
+      ai: aiReadOnly
+        ? {
+            ...connections.status(),
+            readOnly: true,
+          }
+        : connections.status(),
     }
   }
   const eventFrame = (kind, data) => `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`
@@ -323,6 +418,8 @@ function createServer({
   let speechDeployment, homeworkRunner
   function initializeAccount() {
     configureSession()
+    // Standalone browsers pass their preference with the lesson instead.
+    active.followTeacher = () => getAutomationSettings()?.followTeacher
     desktopAlerts?.setOwner(active.profile?.id)
     speechDeployment = require("./lib/speech-deployment.cjs").createSpeechDeployment({
       engine: speech,
@@ -334,7 +431,9 @@ function createServer({
         syncAccount()
         return connections.current().forModel(id)
       },
-      getSettings: getAutomationSettings,
+      getSettings: homeworkReadOnly || aiReadOnly
+        ? () => null
+        : getAutomationSettings,
       makeExam: (p, item) =>
         new (require("./lib/exam-client.cjs").ExamClient)(p, item, {
           readSession: getOfficialExamSession,
@@ -346,6 +445,8 @@ function createServer({
       initialDiscovery: homeworkDiscovery,
       persistDiscovery: onHomeworkDiscovery,
       persist: onHomeworkJobs,
+      onJobsChanged: onHomeworkActivity,
+      onStorageError: failed => desktopAlerts?.report("homework-storage", failed),
       onJobState: (job) => {
         if (!stopping)
           desktopAlerts?.observeJob(job)
@@ -363,13 +464,16 @@ function createServer({
   }
   // Classroom frames change the view, not the saved credentials. Platform
   // publishes a session event for verified profiles, cookies and check-ins.
-  const onState = () => {
+  function clearObsoleteSubmissions() {
     for (const [timer, valid] of classroomSubmitTimers) {
       if (!valid()) {
         clearTimeout(timer)
         classroomSubmitTimers.delete(timer)
       }
     }
+  }
+  const onState = () => {
+    clearObsoleteSubmissions()
     syncSession()
     emit("state", state())
   }
@@ -413,9 +517,11 @@ function createServer({
     if (automatic && !problem.published)
       throw new PlatformError("当前题目尚未发布")
     syncAccount()
+    const bank = connections.current()
+    const modelId = policy.modelId || bank.activeId
     const model = policy.modelId
-      ? connections.current().forModel(policy.modelId)
-      : connections.current()
+      ? bank.forModel(policy.modelId)
+      : bank
     if (!model)
       throw new PlatformError("模型已删除，请重新选择")
     if (!problem.cover && !supplement)
@@ -492,6 +598,13 @@ function createServer({
           }
           const latest = getAutomationSettings()
           const selected = resolvePolicy(latest || {}, owner, lesson.classroomId)
+          // A deleted model can leave the course preference untouched, or
+          // silently change the default connection while a timer is pending.
+          const currentBank = connections.current()
+          if (modelId && ((selected.modelId || currentBank.activeId) !== modelId
+            || !currentBank.items.has(modelId))) {
+            return null
+          }
           return selected.submit
             && (!automatic
               || (latest?.automation && selected.generate && selected.modelId === policy.modelId))
@@ -676,6 +789,8 @@ function createServer({
         if (req.headers["x-local-token"] !== token)
           return json(res, 403, { error: "本地会话已失效，请刷新页面" })
         if (url.pathname === "/api/speech-deployment") {
+          if (req.method === "GET" && url.searchParams.get("verify") === "1")
+            return json(res, 200, await speechDeployment.inspect())
           if (req.method === "GET")
             return json(res, 200, speechDeployment.status())
           if (req.method !== "POST")
@@ -714,9 +829,12 @@ function createServer({
         }
         if (req.method === "GET" && url.pathname === "/api/ai/chats") {
           active.requireLogin()
-          return json(res, 200, {
-            threads: chatHistory.load(active.profile.id),
-          })
+          const owner = active.profile.id
+          const epoch = active.epoch
+          const threads = await chatHistory.load(owner)
+          if (active.epoch !== epoch || active.profile?.id !== owner)
+            return json(res, 409, { error: "账号已切换，请重新加载会话" })
+          return json(res, 200, { threads })
         }
         if (req.method === "GET" && url.pathname === "/api/ai/source-icon") {
           active.requireLogin()
@@ -767,6 +885,8 @@ function createServer({
             45000,
             "读取题目超时，请稍后重试",
           )
+          if (examNumber(item))
+            result.examId = examNumber(item)
           if (!res.destroyed)
             return json(res, 200, result)
           return
@@ -836,15 +956,20 @@ function createServer({
         ) {
           return json(res, 409, { error: "账号已切换，请重新选择连接", code: 409 })
         }
-        const currentRoom = () =>
-          !!requestOwner
+        if (aiReadOnly && /^\/api\/ai\/(?:config|select|delete|test|chat|chat-title|chat-stream|solve)$/.test(url.pathname))
+          return json(res, 503, { error: "无法读取本机 API 设置，请检查文件占用后重启破镜" })
+        const sameRequestAccount = () =>
+          !clearingSession
+          && !!requestOwner
           && input?.owner === requestOwner
           && active.profile?.id === requestOwner
           && active.epoch === requestEpoch
+        const sameLesson = () =>
+          sameRequestAccount()
           && !!requestLesson
           && active.lesson === requestLesson
-          && active.ws === requestSocket
           && input.lessonId === requestLesson.id
+        const currentRoom = () => sameLesson() && active.ws === requestSocket
         const currentQuestion = () =>
           requestLesson?.problems?.find(item => item.id === String(input?.problemId))
         if (
@@ -855,6 +980,8 @@ function createServer({
         ) {
           return json(res, 409, { error: "账号已切换，请重新选择作业" })
         }
+        if (homeworkReadOnly && url.pathname.startsWith("/api/homework/"))
+          return json(res, 503, { error: "本机作业记录读取失败，请在官方页面作答或重启破镜" })
         if (standalone && url.pathname === "/api/shutdown") {
           json(res, 200, { stopped: true })
           setTimeout(() => {
@@ -870,6 +997,30 @@ function createServer({
         if (url.pathname === "/api/login/cancel") {
           active.cancelLogin()
           return json(res, 200, {})
+        }
+        if (url.pathname === "/api/checkin") {
+          // Platform serializes and coalesces check-ins. Keep manual entry and
+          // logout available while an automatic request is waiting for its turn.
+          if (!sameRequestAccount())
+            return json(res, 409, { error: "当前账号已切换", code: 409 })
+          try {
+            await active.checkin(String(input.id ?? ""), {
+              eligible() {
+                const latest = getAutomationSettings()
+                return !stopping && !clearingSession && (!latest || (
+                  latest.automation !== false
+                  && latest.checkin === "immediate"
+                  && !!latest.delayedCheckin === !!input.delayed
+                ))
+              },
+            })
+            return json(res, 200, { accepted: true })
+          }
+          catch (error) {
+            if (!error.checkinCancelled)
+              throw error
+            return json(res, 200, { accepted: false, cancelled: true })
+          }
         }
         if (url.pathname === "/api/session/check") {
           // Verification is coalesced by Platform. Do not hold the mutation lock:
@@ -915,9 +1066,14 @@ function createServer({
         }
         if (url.pathname === "/api/ai/chats/save") {
           active.requireLogin()
-          if (String(input.owner) !== String(active.profile.id))
-            throw new Error("账号已切换，未保存")
-          return json(res, 200, chatHistory.save(active.profile.id, input.threads))
+          if (!sameRequestAccount())
+            return json(res, 409, { error: "登录状态已变化，未保存对话" })
+          const result = await chatHistory.save(requestOwner, input.threads)
+          // A successful write for the previous login cannot authorize a
+          // pending send or exit in the new one, even for the same account.
+          if (!sameRequestAccount())
+            return json(res, 409, { error: "登录状态已变化，请重新核对对话" })
+          return json(res, 200, result)
         }
         if (url.pathname === "/api/ai/chat-attachment") {
           active.requireLogin()
@@ -931,59 +1087,79 @@ function createServer({
           return json(res, 200, await attachClassroomSlide(active, input))
         if (url.pathname === "/api/ai/chat-image") {
           active.requireLogin()
-          return json(res, 200, {
-            data: await require("./lib/chat-images.cjs").resolveImage(input.url),
-          })
+          if (!sameRequestAccount())
+            return json(res, 409, { error: "账号已切换，图片未保存" })
+          const controller = new AbortController()
+          const checkAccount = () => {
+            if (!sameRequestAccount())
+              controller.abort()
+          }
+          active.on("state", checkAccount)
+          res.once("close", () => controller.abort())
+          try {
+            const data = await require("./lib/chat-images.cjs").resolveImage(input.url, {
+              signal: controller.signal,
+            })
+            if (!sameRequestAccount())
+              return json(res, 409, { error: "账号已切换，图片未保存" })
+            return json(res, 200, { data })
+          }
+          catch (error) {
+            if (res.destroyed)
+              return
+            if (controller.signal.aborted)
+              return json(res, 409, { error: "账号已切换，图片未保存" })
+            throw error
+          }
+          finally {
+            active.off("state", checkAccount)
+          }
         }
-        if (url.pathname === "/api/ai/chat-title") {
+        if (url.pathname === "/api/ai/chat-title" || url.pathname === "/api/ai/chat-stream") {
           active.requireLogin()
-          syncAccount()
-          const source = active
-          const owner = active.profile.id
-          const current = connections.current()
-          const selected = current.items.get(String(input.connectionId))
-          if (!selected)
-            throw new Error("请选择模型")
-          const client = new (require("./lib/ai.cjs").AI)(current.fetcher)
-          client.configure(selected)
-          const title = await client.complete([
-            {
-              role: "system",
-              content:
-                "将用户问题概括为简短的会话标题，最多12个汉字或6个英文单词，只返回标题，不回答问题，不加引号。",
-            },
-            {
-              role: "user",
-              content: String(input.question || "").slice(0, 1500),
-            },
-          ])
-          if (source.profile?.id !== owner)
-            throw new Error("账号已切换")
-          return json(res, 200, {
-            title: title
-              .replace(/[\r\n]/g, " ")
-              .replace(/^["“]|["”]$/g, "")
-              .slice(0, 60),
-          })
-        }
-        if (url.pathname === "/api/ai/chat-stream") {
-          active.requireLogin()
-          if (input.owner !== undefined && String(input.owner) !== String(active.profile.id))
-            throw new Error("账号已切换，未发送")
           syncAccount()
           const source = active
           const owner = source.profile.id
           const epoch = source.epoch
+          const sameAccount = () => source.profile?.id === owner && source.epoch === epoch
+          const titleRequest = url.pathname === "/api/ai/chat-title"
           const current = connections.current()
-          const selected = input.connectionId
-            ? current.items.get(String(input.connectionId))
-            : current.config
+          const expected = input.expectedConnection
+          const useDefault = !titleRequest && !input.connectionId && expected === undefined
+          const selected = useDefault
+            ? current.config
+            : current.items.get(String(input.connectionId))
+          // A connection edit can keep the ID but point at a different
+          // provider. Use only the saved configuration to contact the model.
+          if (expected !== undefined && (!selected || expected?.url !== selected.url || expected?.model !== selected.model)) {
+            return json(res, 409, { connectionChanged: true, error: "模型连接已变化，未发送问题，请核对后重试" })
+          }
           if (!selected)
             throw new Error("请选择模型")
           const client = new (require("./lib/ai.cjs").AI)(current.fetcher)
           client.configure(selected)
+          if (titleRequest) {
+            const title = await client.complete([
+              {
+                role: "system",
+                content:
+                  "将用户问题概括为简短的会话标题，最多12个汉字或6个英文单词，只返回标题，不回答问题，不加引号。",
+              },
+              {
+                role: "user",
+                content: String(input.question || "").slice(0, 1500),
+              },
+            ])
+            if (!sameAccount())
+              throw new Error("账号已切换")
+            return json(res, 200, {
+              title: title
+                .replace(/[\r\n]/g, " ")
+                .replace(/^["“]|["”]$/g, "")
+                .slice(0, 60),
+            })
+          }
           const controller = new AbortController()
-          const sameAccount = () => source.profile?.id === owner && source.epoch === epoch
           const accountChanged = () => {
             if (!sameAccount())
               controller.abort()
@@ -1034,8 +1210,14 @@ function createServer({
             })
           }
           catch (error) {
-            if (!controller.signal.aborted)
-              send({ error: error.message || "生成失败" })
+            if (!controller.signal.aborted) {
+              send({
+                error: error.message || "生成失败",
+                ...(error.modelStatus === 413
+                  ? { requestTooLarge: true }
+                  : {}),
+              })
+            }
           }
           finally {
             streaming--
@@ -1189,6 +1371,8 @@ function createServer({
               check()
               if (!item)
                 throw new PlatformError("未找到这份作业，请刷新", 404)
+              if (input.examId && input.examId !== examNumber(item))
+                throw new PlatformError("关联试卷已变化，请刷新作业并重新核对", 409)
               if (res.destroyed)
                 return
               const job
@@ -1271,36 +1455,13 @@ function createServer({
               ) {
                 return json(res, 409, { error: "账号已切换，请重新确认退出登录" })
               }
-              cancelRestore()
-              lastVerifiedOwner = null
-              active.logout()
-              homeworkRunner.syncSession()
-              desktopAlerts?.setOwner(null)
-              await onSession(null)
+              result = await clearLogin()
               break
             case "/api/enter":
-              if (
-                !requestOwner
-                || input.owner !== requestOwner
-                || active.profile?.id !== requestOwner
-                || active.epoch !== requestEpoch
-              ) {
+              if (!sameRequestAccount())
                 throw new PlatformError("当前账号已切换", 409)
-              }
-              await active.enter(String(input.id ?? ""))
+              await active.enter(String(input.id ?? ""), { followTeacher: input.followTeacher })
               result = state()
-              break
-            case "/api/checkin":
-              if (
-                !requestOwner
-                || input.owner !== requestOwner
-                || active.profile?.id !== requestOwner
-                || active.epoch !== requestEpoch
-              ) {
-                throw new PlatformError("当前账号已切换", 409)
-              }
-              await active.checkin(String(input.id ?? ""))
-              result = { accepted: true }
               break
             case "/api/room/refresh": {
               const source = active
@@ -1326,12 +1487,25 @@ function createServer({
               result = state()
               break
             }
+            case "/api/room/follow":
+              if (!sameLesson())
+                return json(res, 409, { error: "当前账号或课堂已切换，未更改跟随设置" })
+              if (typeof input.followTeacher !== "boolean")
+                return json(res, 400, { error: "跟随设置无效" })
+              active.lesson.followTeacher = input.followTeacher
+              result = { saved: true }
+              break
             case "/api/presentation":
-              result = { slides: await active.presentation(String(input.id ?? "")) }
+              if (!sameLesson())
+                return json(res, 409, { error: "当前账号或课堂已切换，未切换课件" })
+              result = { slides: await active.presentation(String(input.id ?? ""), { following: input.following === true }) }
               break
             case "/api/leave":
+              if (!sameLesson())
+                return json(res, 409, { error: "当前账号或课堂已切换，未退出课堂" })
               active.disconnect({ emit: false })
               active.lesson = null
+              clearObsoleteSubmissions()
               result = state()
               break
             case "/api/classroom/danmu":
@@ -1371,6 +1545,8 @@ function createServer({
             default:
               return json(res, 404, { error: "接口不存在" })
           }
+          if (homeworkWrite && (active.profile?.id !== requestOwner || active.epoch !== requestEpoch))
+            throw new PlatformError("账号已切换，请重新选择作业", 409)
           emit("state", state())
           return json(res, 200, result)
         }
@@ -1511,6 +1687,7 @@ function createServer({
   return {
     server,
     canRestart,
+    flushPendingSaves,
     observeExamUrl,
     examSession: (id, activity) => homeworkRunner?.examSession(id, activity),
     start,

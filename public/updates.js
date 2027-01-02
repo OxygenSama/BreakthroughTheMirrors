@@ -20,6 +20,9 @@
     "incomplete": "未能核对全部版本",
     "aborted": "更新检查已中断",
     "storage": "无法保存更新设置",
+    "update-settings": "无法读取更新设置",
+    "update-record": "无法读取更新记录",
+    "file-busy": "更新文件暂时无法读取，请稍后重试",
     "busy": "检查中，请稍后再试",
     "asset": "发布的更新包无效",
     "integrity": "更新包校验失败",
@@ -29,6 +32,7 @@
   const errorText = code => (Object.hasOwn(errors, code)
     ? errors[code]
     : "检查失败，请稍后再试")
+  const readBlocked = error => error === "update-record" || error === "update-settings"
   const cancelled = error => error?.name === "AbortError" || error?.code === "aborted"
   const installing = phase => ["downloading", "verifying", "installing"].includes(phase)
   function percent({ done, total }) {
@@ -53,6 +57,14 @@
       ? ` ${version}`
       : ""
     const reason = error || installation?.error
+    if (readBlocked(error)) {
+      return {
+        status: errorText(error),
+        detail: error === "update-record"
+          ? "自动更新已暂停，请重启破镜"
+          : "自动检查已暂停，点击检查更新重试",
+      }
+    }
     if (phase === "downloading") {
       const progress = percent(installation)
       return {
@@ -66,8 +78,24 @@
       return { status: `正在验证更新包${label}…`, detail: "" }
     if (phase === "installing")
       return { status: `正在安装${label}…`, detail: "" }
-    if (phase === "ready")
-      return { status: `已安装${label}`, detail: "重启破镜后生效" }
+    const retry = enabled && nextCheckAt
+      ? `将在 ${time(nextCheckAt)} 重试`
+      : retryAt
+        ? `请在 ${time(retryAt)} 后重试`
+        : ""
+    if (phase === "ready") {
+      const detail = ["重启破镜后生效"]
+      if (checking)
+        detail.push("正在检查更新…")
+      else if (reason)
+        detail.push(errorText(reason), error ? retry : "")
+      else if (state.pendingOffer && available && available.version !== version)
+        detail.push(`另有新版 ${available.version}`)
+      return {
+        status: `已安装${label}`,
+        detail: detail.filter(Boolean).join(" · "),
+      }
+    }
     if (phase === "rollback" && !checking && !error)
       return { status: "已恢复到上一版本", detail: `新版本${label} 未能正常启动` }
     if (phase === "failed" && !checking) {
@@ -108,12 +136,6 @@
     if (error) {
       if (!available)
         status = errorText(error)
-      const retry
-        = enabled && nextCheckAt
-          ? `将在 ${time(nextCheckAt)} 重试`
-          : retryAt
-            ? `请在 ${time(retryAt)} 后重试`
-            : ""
       detail = [
         available
           ? errorText(error)
@@ -164,6 +186,7 @@
     let rollbackShown = false
     let warned = false
     let offered = ""
+    let announced = ""
     let deferred = ""
     let notifyAfterClose = null
     const failures = new Set()
@@ -178,6 +201,10 @@
     function reportChanges(next) {
       const { installation, checking, error } = next
       const phase = installation?.phase
+      if (readBlocked(error)) {
+        report("update-check")
+        return
+      }
       // A saved failure can appear in the first snapshot and again on every refresh.
       if (phase === "failed" || phase === "rollback") {
         if (
@@ -215,6 +242,27 @@
         ? state.installation.version
         : ""
     const isInstallable = () => supported() && state.installation.phase === "idle"
+    // Disabling a focused switch or button sends Chromium's focus to the body.
+    // Restore it only while the user remains in the original view.
+    function rememberFocus(control, dialog) {
+      if (document.activeElement !== control)
+        return
+      const owner = dialog || $("settings")
+      return () => {
+        if (
+          document.activeElement === document.body
+          && !document.hidden
+          && document.hasFocus()
+          && owner.contains(control)
+          && !owner.matches(".hidden, .closing, dialog:not([open])")
+          && !control.matches(":disabled, [inert] *")
+          && control.checkVisibility({ visibilityProperty: true })
+          && !document.querySelector(`dialog[open]:not(#${owner.id})`)
+        ) {
+          control.focus({ preventScroll: true })
+        }
+      }
+    }
     function describeRestart() {
       warned = hasUnsavedConnection()
       $("update-ready-body").textContent = warned
@@ -257,6 +305,16 @@
     offerLater.onclick = () => dismiss(offer)
     install.onclick = () => run(true, offer)
 
+    function acknowledge(version) {
+      if (announced === version)
+        return
+      announced = version
+      desktop.confirmUpdateOffer?.(version).catch((error) => {
+        if (!cancelled(error))
+          toast("无法保存更新提醒状态")
+      })
+    }
+
     // Only a fresh announcement or a user-initiated search should open an offer.
     // A staged version gets a separate restart prompt, even after a manual install.
     function pendingDialog() {
@@ -268,9 +326,9 @@
       }
       return offered
         && offered === state.available?.version
-        && isInstallable()
+        && (!supported() || isInstallable())
         && !state.error
-        && !state.checking
+        && (!state.checking || offer.open)
         ? offer
         : null
     }
@@ -304,10 +362,18 @@
           "textarea,input:not([type=checkbox]),select,[contenteditable=true]",
         )
       ) {
+        if (!supported()) {
+          toast(`发现新版 ${version}，可在「关于破镜」查看`)
+          offered = ""
+          acknowledge(version)
+          return
+        }
         part(dialog, "version").textContent = version
         if (dialog === ready)
           describeRestart()
         showAnimated(`#${dialog.id}`)
+        if (dialog === offer && dialog.open)
+          acknowledge(version)
       }
       promptTimer = setTimeout(checkPrompt, 1500)
     }
@@ -328,10 +394,10 @@
     }
     function syncPreferences() {
       toggle.checked = state.enabled
-      toggle.disabled = saving || restarting
+      toggle.disabled = saving || restarting || readBlocked(state.error)
       autoRow.hidden = !supported()
       automatic.checked = state.enabled && state.autoInstall !== false
-      automatic.disabled = !supported() || !state.enabled || saving || restarting
+      automatic.disabled = !supported() || !state.enabled || toggle.disabled
       for (const dialog of prompts) {
         const input = part(dialog, "check")
         input.checked = state.enabled
@@ -342,12 +408,12 @@
       const phase = state.installation?.phase
       const working = installing(phase)
       const busy = state.checking || working || manual || restarting || saving
-      check.disabled = action.disabled = busy
+      check.disabled = action.disabled = busy || state.error === "update-record"
       check.textContent = state.checking && !working
         ? "检查中…"
         : "检查更新"
       let label = ""
-      if (supported()) {
+      if (supported() && !readBlocked(state.error)) {
         if (phase === "ready")
           label = "立即重启"
         else if (phase === "failed" || phase === "rollback")
@@ -379,15 +445,23 @@
       const { status, detail } = describe(state)
       const phase = state.installation?.phase
       $("updates").hidden = false
+      const canOffer = !supported() || isInstallable()
       if (
-        !isInstallable()
+        !canOffer
         || offered !== state.available?.version
         || (!state.enabled && !offer.open)
       ) {
         offered = ""
       }
-      if (notify && !manual && state.enabled && isInstallable() && state.available)
+      // A switch change or a rollback can interrupt a queued prompt. Recover it
+      // from any later snapshot, without reopening one already shown here.
+      if (
+        (notify || state.pendingOffer)
+        && !manual && state.enabled && canOffer
+        && state.available && announced !== state.available.version
+      ) {
         offered = state.available.version
+      }
       $("update-status").textContent = status
       $("update-time").textContent = detail
       $("update-time").hidden = !detail
@@ -400,11 +474,11 @@
       else progress.value = value
       syncControls()
       syncPrompt()
-      if (phase === "rollback" && !rollbackShown) {
+      if (phase === "rollback" && !rollbackShown && !state.installation.announced && !readBlocked(state.error)) {
         rollbackShown = true
         toast("新版本未能正常启动，已恢复到上一版本，可在「关于破镜」重试安装")
       }
-      else if (notify && state.available && !manual && (!supported() || phase === "manual")) {
+      else if (notify && state.available && !manual && phase === "manual") {
         toast(`发现新版 ${state.available.version}，可在「关于破镜」查看`)
       }
     }
@@ -437,6 +511,7 @@
         syncPreferences()
         return
       }
+      const restoreFocus = rememberFocus(input, dialog)
       saving = true
       toggle.disabled = automatic.disabled = check.disabled = action.disabled = true
       for (const prompt of prompts) part(prompt, "check").disabled = true
@@ -464,6 +539,9 @@
           queuedDismiss = null
           dismiss(target)
         }
+        else {
+          restoreFocus?.()
+        }
       }
     }
     toggle.onchange = () => savePreference(toggle)
@@ -472,7 +550,8 @@
       if (saving || manual || state.checking || installing(state.installation?.phase) || restarting)
         return
       const initial = generation
-      const selected = state.available?.version
+      const retrying = ["rollback", "failed"].includes(state.installation?.phase)
+      const selected = retrying ? state.installation.version : state.available?.version
       if (dialog) {
         if (
           !dialog.open
@@ -495,6 +574,9 @@
         toast(`请在 ${time(state.retryAt)} 后重试安装`)
         return
       }
+      const restoreFocus = !install
+        ? rememberFocus(check)
+        : null
       manual = true
       syncControls()
       try {
@@ -509,15 +591,21 @@
           toast(
             optedOut
               ? "将开始自动安装。已关闭自动检查更新，今后可在设置里手动更新"
-              : "将开始自动安装",
+              : retrying
+                ? `正在核对 ${selected}，版本一致后重试安装`
+                : "将开始自动安装",
+            null,
+            "update-install",
           )
         }
         const result = await (install
-          ? desktop.installUpdate()
+          ? desktop.installUpdate(selected)
           : desktop.checkUpdates())
         if (initial === generation)
           render(result)
         const phase = state.installation?.phase
+        if (!install && !state.error && !state.available && (!phase || phase === "idle"))
+          return
         if (
           !state.error
           && isInstallable()
@@ -525,15 +613,27 @@
           && (!install || selected !== state.available.version)
         ) {
           offered = state.available.version
+          if (install)
+            toast(`新版已变更为 ${offered}，请重新确认`, null, "update-install")
           syncPrompt()
         }
         else if (phase === "failed" || (install && phase === "manual" && !state.error)) {
           toast(describe(state).detail)
         }
-        else if (phase !== "ready" && !installing(phase)) {
+        else if ((phase !== "ready" || state.error) && !installing(phase)) {
+          const notice = !state.error && !supported() && state.available
+          if (notice && (document.hidden || !document.hasFocus())) {
+            offered = notice.version
+            syncPrompt()
+            return
+          }
           toast(state.error
             ? errorText(state.error)
             : describe(state).status)
+          if (notice) {
+            offered = ""
+            acknowledge(notice.version)
+          }
         }
       }
       catch (error) {
@@ -549,6 +649,7 @@
       finally {
         manual = false
         syncControls()
+        restoreFocus?.()
       }
     }
     async function restartNow() {
@@ -591,16 +692,18 @@
         return
       if (ready.open)
         dismiss(ready)
-      if (reason === "unavailable")
+      if (reason === "unavailable" || reason === "file-busy")
         refresh()
       if (reason !== "busy" && reason !== "unavailable")
         report("update-install")
       toast(
         reason === "busy"
           ? "当前任务尚未结束，请稍后重启"
-          : reason === "unavailable"
-            ? "更新尚未就绪，请重新检查"
-            : "无法重启，请稍后重试",
+          : reason === "file-busy"
+            ? errors["file-busy"]
+            : reason === "unavailable"
+              ? "更新尚未就绪，请重新检查"
+              : "无法重启，请稍后重试",
       )
     }
     restart.onclick = restartNow

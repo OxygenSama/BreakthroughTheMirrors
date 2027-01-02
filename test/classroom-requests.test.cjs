@@ -2,6 +2,7 @@ const assert = require("node:assert/strict")
 const http = require("node:http")
 const test = require("node:test")
 const { Platform } = require("../lib/platform.cjs")
+const { createRequestGate } = require("../lib/request-gate.cjs")
 const { createServer } = require("../server.cjs")
 
 async function start(t, options) {
@@ -31,6 +32,113 @@ async function start(t, options) {
   }
   return { api }
 }
+
+test("queued check-ins respect the latest preference and share one request with manual entry", async (t) => {
+  for (const action of [
+    "disable",
+    "delay",
+    "unchanged",
+    "manual",
+    "logout",
+  ]) {
+    const queued = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const requestGate = createRequestGate({
+      now: () => 0,
+      sleep: () => {
+        queued.resolve()
+        return release.promise
+      },
+    })
+    await requestGate.run({}, async () => {})
+    const calls = []
+    const platform = new Platform({
+      requestGate,
+      fetcher: async (url, options) => {
+        calls.push([new URL(url).pathname, JSON.parse(options.body).lessonId])
+        return Response.json({
+          code: 0,
+          data: { lessonToken: "example", classroomId: "10" },
+        })
+      },
+    })
+    platform.profile = { id: "7" }
+    const settings = { checkin: "immediate", delayedCheckin: false }
+    const { api } = await start(t, {
+      platform,
+      getAutomationSettings: () => settings,
+    })
+    const result = api("/checkin", { id: "42", owner: "7", delayed: false })
+    await queued.promise
+    if (action === "disable" || action === "manual")
+      settings.checkin = "off"
+    if (action === "delay")
+      settings.delayedCheckin = true
+    if (action === "manual") {
+      platform.refreshPresentations = async () => {}
+      platform.connect = () => {}
+      const enter = platform.enter.bind(platform)
+      platform.enter = (id) => {
+        const pending = enter(id)
+        release.resolve()
+        return pending
+      }
+      const entry = await api("/enter", { owner: "7", id: "42" }).finally(release.resolve)
+      assert.equal(entry.code, 200)
+      assert.equal(entry.data.lesson.id, "42")
+    }
+    else if (action === "logout") {
+      const logout = await api("/logout", { owner: "7" }).finally(release.resolve)
+      assert.equal(logout.code, 200)
+      assert.notEqual((await result).code, 200)
+      assert.deepEqual(calls, [])
+      continue
+    }
+    else {
+      release.resolve()
+    }
+    const response = await result
+    const cancelled = action === "disable" || action === "delay"
+    assert.deepEqual(calls, cancelled
+      ? []
+      : [
+          ["/api/v3/lesson/checkin", "42"],
+        ], action)
+    assert.equal(response.code, 200)
+    assert.deepEqual(response.data, cancelled
+      ? { accepted: false, cancelled: true }
+      : { accepted: true })
+  }
+})
+
+test("stale leave and deck controls cannot change the current classroom", async (t) => {
+  const platform = new Platform({
+    fetcher: async () => assert.fail("unexpected request"),
+  })
+  platform.profile = { id: "7" }
+  platform.lesson = {
+    id: "42",
+    presentationId: "first",
+    slides: [],
+    problems: [],
+    events: [],
+  }
+  const changed = []
+  platform.presentation = async id => changed.push(id)
+  const { api } = await start(t, { platform })
+  for (const stale of [
+    { owner: "8", lessonId: "42" },
+    { owner: "7", lessonId: "99" },
+    {},
+  ]) {
+    assert.equal((await api("/presentation", { ...stale, id: "old" })).code, 409)
+    assert.equal((await api("/leave", stale)).code, 409)
+  }
+  const current = { owner: "7", lessonId: "42" }
+  assert.equal((await api("/presentation", { ...current, id: "second" })).code, 200)
+  assert.deepEqual(changed, ["second"])
+  assert.equal((await api("/leave", current)).data.lesson, null)
+})
 
 test("larger chat attachments do not raise the size limit for other operations", async (t) => {
   const platform = new Platform({

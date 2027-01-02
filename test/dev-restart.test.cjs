@@ -2,7 +2,13 @@
 
 const assert = require("node:assert/strict")
 const { EventEmitter } = require("node:events")
+const fs = require("node:fs")
+const os = require("node:os")
+const path = require("node:path")
 const test = require("node:test")
+const vm = require("node:vm")
+const { NtExecutable, NtExecutableResource } = require("pe-library")
+const { Resource } = require("resedit")
 const { createRestart } = require("../electron/restart.cjs")
 const { createDevRestart, requestRestart } = require("../scripts/dev-restart.cjs")
 
@@ -13,6 +19,73 @@ function page(id) {
     executeJavaScript: async () => id,
   }
 }
+
+test("only a Windows dev restart reuses a busy image and the next cold restart updates it", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pj-dev-runtime-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const runtime = path.join(root, "electron.exe")
+  const target = path.join(root, "BreakthroughTheMirrors.exe")
+  const image = NtExecutable.createEmpty(false, false)
+  const resources = NtExecutableResource.from(image)
+  Resource.VersionInfo.createEmpty().outputToResourceEntries(resources.entries)
+  resources.outputResource(image)
+  fs.writeFileSync(runtime, Buffer.from(image.generate()))
+  fs.copyFileSync(runtime, target)
+  fs.utimesSync(target, 1, 1)
+
+  const filename = require.resolve("../electron/prepare-runtime.cjs")
+  const source = fs.readFileSync(filename, "utf8")
+  function prepare(argv, failure, platform = "win32") {
+    const files = { ...fs }
+    if (failure) {
+      files.openSync = (file, flags) => {
+        assert.equal(file, target)
+        assert.equal(flags, "r+")
+        throw Object.assign(new Error(failure), { code: failure })
+      }
+      files.renameSync = () => {
+        throw Object.assign(new Error("locked"), { code: "EPERM" })
+      }
+    }
+    const modules = {
+      "node:fs": files,
+      "electron": runtime,
+      "../scripts/prepare-vault.cjs": {
+        prepareVault() {},
+      },
+    }
+    const output = {}
+    vm.runInNewContext(source, {
+      __filename: filename,
+      __dirname: path.dirname(filename),
+      Buffer,
+      module: output,
+      process: { argv, pid: process.pid, platform },
+      require: Object.assign(id => modules[id] || require(id), { resolve: require.resolve }),
+    })
+    return output.exports
+  }
+
+  const restart = ["--restart-dev", "--homework"]
+  assert.equal(prepare(restart, "EBUSY"), target)
+  assert.deepEqual(fs.readFileSync(target), fs.readFileSync(runtime))
+  assert.throws(() => prepare(restart, "EACCES"), { code: "EACCES" })
+  assert.throws(() => prepare(restart, "EBUSY", "linux"), { code: "EPERM" })
+  assert.throws(() => prepare([], "EBUSY"), { code: "EPERM" })
+  assert.throws(() => prepare([...restart, "--distribution"], "EBUSY"), { code: "EPERM" })
+  assert.deepEqual(fs.readdirSync(root).sort(), [
+    path.basename(target),
+    path.basename(runtime),
+  ])
+
+  assert.equal(prepare(restart), target)
+  const updated = NtExecutableResource.from(NtExecutable.from(fs.readFileSync(target)))
+  const [version] = Resource.VersionInfo.fromEntries(updated.entries)
+  const strings = version.getStringValues({ lang: 1033, codepage: 1200 })
+  assert.equal(strings.ProductName, "破镜 开发版")
+  assert.equal(strings.ProductVersion, `${require("../package.json").version}.0`)
+  assert.throws(() => prepare(["--distribution"], "EBUSY"), { code: "EPERM" })
+})
 
 test("a cold dev launch reports the requested page only after the renderer is ready", async () => {
   const launch = (args) => {

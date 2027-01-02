@@ -4,6 +4,7 @@ const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
 const test = require("node:test")
+const { createSpeechDeployment } = require("../lib/speech-deployment.cjs")
 const engineModule = require("../lib/speech-engine.cjs")
 const modelModule = require("../lib/speech-model.cjs")
 
@@ -20,6 +21,12 @@ function writeTranscript(args, { cwd }) {
   fs.writeFileSync(path.join(cwd, `${output}.txt`), transcript)
 }
 
+function finishCommand(file, args, options, callback) {
+  if (file !== converter)
+    writeTranscript(args, options)
+  callback(null, "")
+}
+
 function fixture(
   t,
   {
@@ -27,6 +34,7 @@ function fixture(
     command = unexpected,
     digestOf,
     expectedUrl = audioUrl,
+    scope = () => "fixture-account",
     ffmpeg = converter,
     decodeAudio,
     unicodePath = false,
@@ -100,7 +108,10 @@ function fixture(
     ffmpeg,
     decodeAudio,
     fetcher: (url, options) => {
-      assert.equal(url, expectedUrl)
+      if (Array.isArray(expectedUrl))
+        assert.ok(expectedUrl.includes(url))
+      else
+        assert.equal(url, expectedUrl)
       requests.push(options)
       return fetcher
         ? fetcher(options)
@@ -109,8 +120,9 @@ function fixture(
     cache: {
       scope: () => {
         cacheReads++
-        return "fixture-account"
+        return scope()
       },
+      get: key => cache.find(([saved]) => saved === key)?.[1],
       set: (...entry) => cache.push(entry),
     },
   })
@@ -133,6 +145,66 @@ function fixture(
   }
 }
 
+test("same-size damaged files must be repaired before a listening task starts", async (t) => {
+  const app = fixture(t, {
+    digestOf: async file => file.endsWith(".bin")
+      ? "damaged"
+      : modelModule.modelSpec.digest,
+  })
+  const prompt = Promise.withResolvers()
+  const deployment = createSpeechDeployment({
+    engine: app.speech,
+    emit(status) {
+      if (status.phase === "prompt")
+        prompt.resolve(status)
+    },
+  })
+  t.after(() => deployment.close())
+  const pending = deployment.prepare()
+  const state = await Promise.race([
+    prompt.promise,
+    pending.then(() => null),
+  ])
+  assert.equal(state?.required, true)
+  assert.equal(state.ready, false)
+  deployment.skip()
+  await assert.rejects(pending, /取消/)
+  assert.deepEqual(app.requests, [])
+  assert.deepEqual(app.commands, [])
+})
+
+test("settings and listening tasks share one verification and recheck account ownership", async (t) => {
+  const release = Promise.withResolvers()
+  let current = true
+  let reads = 0
+  const app = fixture(t, {
+    async digestOf(file) {
+      if (file.endsWith(".bin"))
+        reads++
+      await release.promise
+      return modelModule.modelSpec.digest
+    },
+  })
+  const deployment = createSpeechDeployment({ engine: app.speech })
+  t.after(() => deployment.close())
+  const view = deployment.inspect()
+  const first = deployment.prepare(() => {}, () => {
+    if (!current)
+      throw new Error("account changed")
+  })
+  const second = deployment.prepare()
+  current = false
+  release.resolve()
+  await assert.rejects(first, /account changed/)
+  assert.equal((await view).ready, true)
+  await second
+  await app.speech.prepare()
+  assert.equal(reads, 1)
+  assert.deepEqual(app.requests, [])
+  fs.truncateSync(path.join(app.runtime, "ggml-small.en.bin"), 0)
+  assert.equal((await deployment.inspect()).ready, false)
+})
+
 test("an already cancelled transcription does not read cache, prepare, or fetch", async (t) => {
   const app = fixture(t, { digestOf: unexpected })
   const reason = new Error("fixture account changed")
@@ -144,6 +216,172 @@ test("an already cancelled transcription does not read cache, prepare, or fetch"
   )
   assert.equal(app.cacheReads, 0)
   assert.deepEqual(app.requests, [])
+  assert.deepEqual(app.work(), [])
+})
+
+test("a renewed signature shares work and progress while other clips stay independent", async (t) => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const first = `${audioUrl}?token=old&part=1`
+  const renewed = `${audioUrl}?part=1&signature=renewed`
+  const other = `${audioUrl}?part=2`
+  const app = fixture(t, {
+    expectedUrl: [first, other],
+    async fetcher() {
+      started.resolve()
+      await release.promise
+      return new Response("synthetic audio")
+    },
+    command: finishCommand,
+  })
+  const original = []
+  const joined = []
+  const a = app.speech.transcribe(first, (...progress) => original.push(progress))
+  await started.promise
+  const b = app.speech.transcribe(renewed, (...progress) => joined.push(progress))
+  const c = app.speech.transcribe(other)
+  assert.deepEqual(joined, [
+    ["正在下载听力音频"],
+  ])
+  release.resolve()
+  assert.deepEqual(await Promise.all([a, b, c]), [transcript, transcript, transcript])
+  assert.deepEqual(joined, original)
+  assert.ok(joined.some(([, progress]) => progress?.done > 0))
+  assert.equal(joined.at(-1)[0], "转写听力音频")
+  assert.equal(await app.speech.transcribe(renewed), transcript)
+  assert.equal(app.requests.length, 2)
+  assert.equal(app.commands.filter(step => step === "converter").length, 2)
+  assert.equal(app.commands.filter(step => step === "avx2").length, 2)
+  assert.equal(app.cache.length, 2)
+  assert.equal(new Set(app.cache.map(([key]) => key)).size, 2)
+  assert.deepEqual(app.work(), [])
+})
+
+test("one caller cancelling or throwing leaves another caller's recording running", async (t) => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const controller = new AbortController()
+  const reason = new Error("withdrawn")
+  const app = fixture(t, {
+    async fetcher() {
+      started.resolve()
+      await release.promise
+      return new Response("synthetic audio")
+    },
+    command: finishCommand,
+  })
+  const stages = []
+  const first = app.speech.transcribe(audioUrl, stage => stages.push(stage), { signal: controller.signal })
+  const remaining = app.speech.transcribe(audioUrl)
+  await started.promise
+  const broken = app.speech.transcribe(audioUrl, () => {
+    throw new Error("stale progress handler")
+  })
+  await assert.rejects(broken, /stale progress handler/)
+  controller.abort(reason)
+  await assert.rejects(first, error => error === reason)
+  assert.equal(app.requests[0].signal.aborted, false)
+  release.resolve()
+  assert.equal(await remaining, transcript)
+  assert.deepEqual(stages, ["正在下载听力音频"])
+  assert.equal(app.requests.length, 1)
+  assert.deepEqual(app.commands, ["converter", "avx2"])
+  assert.equal(app.cache.length, 1)
+  assert.deepEqual(app.work(), [])
+})
+
+test("the last withdrawal releases the key before cleanup and cannot remove a retry", async (t) => {
+  const started = [
+    Promise.withResolvers(),
+    Promise.withResolvers(),
+  ]
+  const release = [
+    Promise.withResolvers(),
+    Promise.withResolvers(),
+  ]
+  let attempt = 0
+  const app = fixture(t, {
+    async fetcher({ signal }) {
+      const index = attempt++
+      started[index].resolve()
+      await release[index].promise
+      signal.throwIfAborted()
+      return new Response("synthetic audio")
+    },
+    command: finishCommand,
+  })
+  const a = new AbortController()
+  const b = new AbortController()
+  const first = app.speech.transcribe(audioUrl, undefined, { signal: a.signal })
+  const second = app.speech.transcribe(audioUrl, undefined, { signal: b.signal })
+  await started[0].promise
+  a.abort(new Error("first left"))
+  b.abort(new Error("second left"))
+  const stopped = Promise.all([
+    assert.rejects(first, /first left/),
+    assert.rejects(second, /second left/),
+  ])
+  assert.equal(app.requests[0].signal.aborted, true)
+  const retry = app.speech.transcribe(audioUrl)
+  await started[1].promise
+  release[0].resolve()
+  await stopped
+  assert.equal(app.work().length, 1)
+  const joined = app.speech.transcribe(audioUrl)
+  release[1].resolve()
+  assert.deepEqual(await Promise.all([retry, joined]), [transcript, transcript])
+  assert.equal(app.requests.length, 2)
+  assert.deepEqual(app.commands, ["converter", "avx2"])
+  assert.equal(app.cache.length, 1)
+  assert.deepEqual(app.work(), [])
+})
+
+test("a failed shared download can be retried with no stale cache or work files", async (t) => {
+  let failed = false
+  const app = fixture(t, {
+    fetcher() {
+      if (failed)
+        return new Response("synthetic audio")
+      failed = true
+      return new Response(null, { status: 503 })
+    },
+    command: finishCommand,
+  })
+  await Promise.all([
+    assert.rejects(app.speech.transcribe(audioUrl), /下载失败/),
+    assert.rejects(app.speech.transcribe(audioUrl), /下载失败/),
+  ])
+  assert.equal(app.requests.length, 1)
+  assert.deepEqual(app.cache, [])
+  assert.deepEqual(app.work(), [])
+  assert.equal(await app.speech.transcribe(audioUrl), transcript)
+  assert.equal(app.requests.length, 2)
+  assert.equal(app.cache.length, 1)
+})
+
+test("a late result cannot be stored after an account switch or shared with the new owner", async (t) => {
+  let owner = "first"
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const app = fixture(t, {
+    scope: () => owner,
+    async fetcher() {
+      started.resolve()
+      await release.promise
+      return new Response("synthetic audio")
+    },
+    command: finishCommand,
+  })
+  const old = app.speech.transcribe(audioUrl)
+  await started.promise
+  owner = "second"
+  const next = app.speech.transcribe(audioUrl)
+  release.resolve()
+  await assert.rejects(old, /账号已变更/)
+  assert.equal(await next, transcript)
+  assert.equal(app.requests.length, 2)
+  assert.equal(app.cache.length, 1)
+  assert.match(app.cache[0][0], /^second:/)
   assert.deepEqual(app.work(), [])
 })
 
@@ -220,10 +458,10 @@ for (const phase of ["converter", "avx2"]) {
       const spawned = Promise.withResolvers()
       const closed = Promise.withResolvers()
       const controller = new AbortController()
-      let child
+      let child, childSignal
       const app = fixture(t, {
         command(file, _args, options, callback) {
-          assert.equal(options.signal, controller.signal)
+          assert.equal(options.signal.aborted, false)
           if (phase === "avx2" && file === converter) {
             callback(null, "")
             return
@@ -231,6 +469,7 @@ for (const phase of ["converter", "avx2"]) {
           assert.equal(file === converter
             ? "converter"
             : path.basename(path.dirname(file)), phase)
+          childSignal = options.signal
           child = execFile(
             process.execPath,
             ["-e", "setInterval(() => {}, 1000)"],
@@ -250,6 +489,7 @@ for (const phase of ["converter", "avx2"]) {
       controller.abort(reason)
       await rejected
       await closed.promise
+      assert.equal(childSignal.reason, reason)
       assert.deepEqual(app.commands, phase === "converter"
         ? ["converter"]
         : ["converter", "avx2"])
@@ -283,7 +523,7 @@ test("a completed child cannot write transcript cache after cancellation", async
 test("an ordinary child failure still falls back and successful transcription is cached", async (t) => {
   const app = fixture(t, {
     command(file, args, options, callback) {
-      assert.equal(options.signal, undefined)
+      assert.equal(options.signal.aborted, false)
       if (path.basename(path.dirname(file)) === "avx2") {
         callback(new Error("fixture primary failed"))
         return
@@ -356,7 +596,7 @@ test("M4A and extensionless links convert locally and pass only mono WAV to the 
         expectedUrl,
         ffmpeg: null,
         async decodeAudio(input, output, { signal }) {
-          assert.equal(signal, undefined)
+          assert.equal(signal.aborted, false)
           assert.equal(fs.readFileSync(input, "utf8"), "synthetic audio")
           assert.match(path.basename(input), /^input\.(m4a|aac|opus|bin)$/)
           fs.writeFileSync(output, "decoded")
@@ -391,9 +631,10 @@ test("cancellation during local decoding removes partial audio and never starts 
     expectedUrl,
     ffmpeg: null,
     decodeAudio: async (_input, output, { signal }) => {
-      assert.equal(signal, controller.signal)
+      assert.equal(signal.aborted, false)
       fs.writeFileSync(output, "partial audio")
       controller.abort(reason)
+      assert.equal(signal.reason, reason)
       signal.throwIfAborted()
     },
   })

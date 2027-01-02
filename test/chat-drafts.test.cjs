@@ -34,8 +34,23 @@ function history(t) {
     assert.ok(primary)
     fs.truncateSync(path.join(directory, primary), 3)
   }
-  return { open, interruptWrite }
+  const background = () => require("../lib/chat-history.cjs").desktopChatHistory({ directory, vault })
+  return { open, interruptWrite, background }
 }
+
+test("desktop saves stay ordered across errors and retain a readable backup", async (t) => {
+  const { open, background, interruptWrite } = history(t)
+  const store = background()
+  await Promise.all([
+    store.save("alice", draft("first")),
+    assert.rejects(store.save("alice", null)),
+    store.save("alice", draft("second")),
+    store.load("bob").then(value => assert.deepEqual(value, [])),
+  ])
+  assert.deepEqual(open().load("alice"), draft("second"))
+  interruptWrite()
+  assert.deepEqual(await store.load("alice"), draft("first"))
+})
 
 test("draft, attachment and selected model survive reopening and stay with their owner", (t) => {
   const { open } = history(t)

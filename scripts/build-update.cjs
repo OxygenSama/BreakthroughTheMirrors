@@ -41,6 +41,9 @@ function appFiles(contents) {
     "public/index.html",
     "public/app.js",
     "lib/update-key.cjs",
+    "lib/homework-persistence.cjs",
+    "lib/homework-store.cjs",
+    "lib/speech-cache.cjs",
   ]) {
     if (!files.has(name))
       throw new Error("更新资源不完整")

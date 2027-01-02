@@ -32,6 +32,43 @@ test("waiting advances but thinking freezes at the first visible output", () => 
   assert.equal(m.pending, false)
   assert(!progress.markup(m, 30000).includes("输出中"))
 })
+test("streamed code stays literal and image caching only changes the surrounding reply", () => {
+  const url = "https://example.org/diagram.png"
+  const image = `![示例](${url})`
+  const code = `const name = \`abc\`\necho \${HOME} $USER\n${image}\n\n来源：\n- [来源](https://example.org)`
+  const open = `\`\`\`markdown\n${code}`
+  for (const content of [open, `${open}\n\`\`\``]) {
+    const html = view.assistant({ content })
+    assert(html.includes(code))
+    assert.doesNotMatch(html, /<img|<aside|<math/)
+    assert.deepEqual(view.imageUrls(content), [])
+  }
+  const sample = `\`${image}\`\r\n${open}\n\`\`\`\n`
+  const reply = sample + image
+  assert.deepEqual(view.imageUrls(reply), [url])
+  assert.equal(view.removeImage(reply, url), sample)
+})
+test("rendering and caching agree on balanced and escaped parentheses in URLs", () => {
+  const url = "https://example.org/x(a(b)c)/figure(1).png"
+  for (const destination of [
+    url,
+    url.replaceAll("(", "\\(").replaceAll(")", "\\)"),
+  ]) {
+    const link = `[资料](${destination})`
+    const image = `![图片](${destination})`
+    const text = `${link}、${image}。\`${image}\``
+    const html = view.markdown(text)
+    assert.ok(html.includes(`href="${url}"`))
+    assert.ok(html.includes(`src="${url}"`))
+    assert.deepEqual(view.imageUrls(text), [url])
+    assert.equal(view.removeImage(text, url), `${link}、。\`${image}\``)
+  }
+  assert.deepEqual(view.imageUrls(`![半段](${url}`), [])
+  const source = view.sourcesMarkdown([
+    { title: "资料", url: "https://example.org/x)y(z" },
+  ])
+  assert.ok(view.markdown(source).includes("https://example.org/x%29y%28z"))
+})
 test("sources metadata renders small separately and legacy appended sources are retained", () => {
   const old = "正文\n\n来源：\n- [1. 样例](https://example.org)"
   assert(view.assistant({ content: old }).includes("class=\"chat-sources\""))

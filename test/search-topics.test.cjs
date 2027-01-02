@@ -86,6 +86,21 @@ test("the alternate provider uses at most one more focused query with the origin
   assert.equal(seen.filter(q => q === motion).length, 2)
   assert.deepEqual(result.sources, [circle])
 })
+test("Chinese search summaries keep the text after nested highlights", async () => {
+  for (const marker of ["data-result-summary", "class='res-list-summary'"]) {
+    const html = [
+      "<li class = \"result res-list\">",
+      "<h3><a href = \"https://study.example/topic\">水循环主要过程</a></h3>",
+      "<span>其他内容</span>",
+      `<span ${marker}>水循环主要过程包括<span><span>蒸发</span></span>和降水。</span>`,
+      "<span>无关内容</span></li>",
+    ].join("")
+    const result = await search("水循环主要过程", {
+      fetcher: async () => new Response(html),
+    })
+    assert.equal(result.sources[0].snippet, "水循环主要过程包括蒸发和降水。")
+  }
+})
 test("formula and method words do not identify the subject of a query", () => {
   const pairs = [
     ["动量守恒定律", "机械能守恒定律"],

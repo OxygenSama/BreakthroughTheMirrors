@@ -89,6 +89,9 @@ test("only the audited NSIS template is allowed in source and no builder enters 
     "public/index.html",
     "public/app.js",
     "lib/update-key.cjs",
+    "lib/homework-store.cjs",
+    "lib/homework-persistence.cjs",
+    "lib/speech-cache.cjs",
     "electron/startup.cjs",
   ]
   const app = appFiles(new Map(names.map(name => [name, bytes])))

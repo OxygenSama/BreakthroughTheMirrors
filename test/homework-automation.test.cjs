@@ -260,7 +260,9 @@ test("runner saves exam answers, survives restart, and does not close papers whe
       timing: async () => ({ has_limit: true, time_left: 2400 }),
       async prepare(options) {
         reads++
-        assert.equal(options, undefined)
+        assert.deepEqual(options, reads === 1
+          ? undefined
+          : { readOnly: true })
         return {
           questions: [question],
           timing: { time_left: 2400, has_limit: true },
@@ -288,7 +290,7 @@ test("runner saves exam answers, survives restart, and does not close papers whe
   runner = createHomeworkRunner({ ...options, initial: saved })
   clock = 99999999
   await runner.pump()
-  assert.equal(reads, 1)
+  assert.equal(reads, 2)
   assert.equal(aiCalls, 1)
   assert.equal(runner.status()[0].status, "saved")
   platform.profile = { id: "8" }

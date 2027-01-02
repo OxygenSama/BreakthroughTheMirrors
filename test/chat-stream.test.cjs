@@ -52,6 +52,22 @@ test("real streaming parses split Unicode SSE packets and preserves the reply", 
   assert.deepEqual(deltas, ["中文回答", "第二段"])
   assert.equal(reply.reply, "中文回答第二段")
 })
+test("SSE handles CR, LF and split CRLF with multi-line data and an unterminated final event", async () => {
+  for (const delimiter of ["\r", "\n", "\r\n"]) {
+    const text = [
+      ": heartbeat",
+      "data: {\"choices\":[",
+      "data: {\"delta\":{\"content\":\"换行\"}}]}",
+      "",
+      "data: [DONE]",
+    ].join(delimiter)
+    const result = await configuredChat(async () =>
+      new Response(chunks(text, 1), {
+        headers: { "content-type": "text/event-stream" },
+      })).chatTurn([])
+    assert.equal(result.reply, "换行")
+  }
+})
 test("providers returning a normal JSON response remain usable", async () => {
   const ai = new AI(
     async () =>

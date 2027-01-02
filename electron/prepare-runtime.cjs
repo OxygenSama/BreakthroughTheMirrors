@@ -16,8 +16,33 @@ const inputs = [
   require.resolve("../package.json"),
 ]
 const existing = fs.statSync(target, { throwIfNoEntry: false })
+const distribution = process.argv.includes("--distribution")
 
-if (!existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeMs)) {
+function lockedForDevRestart() {
+  if (
+    distribution || process.platform !== "win32" || !process.argv.includes("--restart-dev")
+    || !existing?.isFile() || !existing.size
+  ) {
+    return false
+  }
+
+  // A Windows rename reports EPERM for both locks and denied access. A non-truncating
+  // open reports EBUSY for a mapped image, which can still forward a restart request.
+  let fd
+  try {
+    fd = fs.openSync(target, "r+")
+  }
+  catch (error) {
+    if (error.code === "EBUSY")
+      return true
+    throw error
+  }
+  fs.closeSync(fd)
+  return false
+}
+
+const refresh = distribution || !existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeMs)
+if (refresh && !lockedForDevRestart()) {
   const executable = NtExecutable.from(fs.readFileSync(runtime), { ignoreCert: true })
   const resources = NtExecutableResource.from(executable)
   const icon = Data.IconFile.from(fs.readFileSync(iconPath))
@@ -30,7 +55,6 @@ if (!existing || inputs.some(file => fs.statSync(file).mtimeMs > existing.mtimeM
 
   const [version] = Resource.VersionInfo.fromEntries(resources.entries)
   const language = { lang: 1033, codepage: 1200 }
-  const distribution = process.argv.includes("--distribution")
   const release = require("../package.json").version
   version.setFileVersion(release, language.lang)
   version.setProductVersion(release, language.lang)
